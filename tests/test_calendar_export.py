@@ -148,3 +148,25 @@ def test_reminders_none_selected_matches_zero_export_alarms():
         "reminder_time", "event_start", "lead_min", "title", "message"
     ]
     assert "BEGIN:VALARM" not in schedule_to_ics(sample, reminder_minutes=[])
+
+
+def test_parse_ics_roundtrip_and_formats():
+    from calendar_export import parse_ics
+
+    exported = schedule_to_ics(_df(), timezone_name="America/New_York", reminder_minutes=[15])
+    (event,) = parse_ics(exported, "America/New_York")
+    assert event["title"] == "Weekly team meeting, planning"
+    assert event["location"] == "Campus; East Wing"
+    assert event["start"] == datetime(2026, 7, 3, 9, 0)
+    assert event["end"] == datetime(2026, 7, 3, 10, 0)
+
+    other = (
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Tokyo call\r\n"
+        "DTSTART;TZID=Asia/Tokyo:20260704T090000\r\nDURATION:PT30M\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nSUMMARY:Holiday\r\nDTSTART;VALUE=DATE:20260705\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    tokyo, holiday = parse_ics(other, "UTC")
+    assert tokyo["start"] == datetime(2026, 7, 4, 0, 0)
+    assert tokyo["end"] == datetime(2026, 7, 4, 0, 30)
+    assert holiday["start"] == datetime(2026, 7, 5) and holiday["end"] == datetime(2026, 7, 6)

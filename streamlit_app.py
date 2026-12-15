@@ -9,6 +9,8 @@ import calendar
 import hashlib
 import html
 import io
+import json
+import uuid
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -22,7 +24,7 @@ from ai_calendar_core import (
     parse_spoken_todo,
     schedule_to_ics,
 )
-from calendar_export import merge_calendar_events
+from calendar_export import merge_calendar_events, parse_ics
 
 
 st.set_page_config(
@@ -107,43 +109,122 @@ def timezone_options() -> tuple[list[str], dict[str, str], int]:
 
 
 # -----------------------------------------------------------------------------
-# State
+# State: one list of events, saved in the browser's localStorage
 # -----------------------------------------------------------------------------
+STORAGE_KEY = "ai-calendar-organizer.events.v1"
+
+_STORE_JS = """
+export default function ({ data, setStateValue }) {
+  const KEY = "%s";
+  let ls = null;
+  try { ls = window.localStorage; } catch (e) {}
+  if (data && typeof data.save === "string") {
+    try { if (ls && ls.getItem(KEY) !== data.save) ls.setItem(KEY, data.save); } catch (e) {}
+  } else {
+    let stored = "";
+    try { stored = (ls && ls.getItem(KEY)) || ""; } catch (e) {}
+    setStateValue("loaded", stored === "" ? "[]" : stored);
+  }
+}
+""" % STORAGE_KEY
+
+browser_store = st.components.v2.component("browser_store", js=_STORE_JS)
+
+MATERIAL_BY_KIND = {"manual": "ink", "imported": "soft"}
+
+
 def session_defaults(today: date) -> None:
     defaults = {
         "todo_input": "",
         "calendar_cursor": date(today.year, today.month, 1),
         "selected_date": today,
-        "manual_events": [],
-        "schedule_df": pd.DataFrame(),
+        "events": [],
+        "restored": False,
         "unscheduled": [],
         "last_audio_hash": None,
+        "last_import_hash": None,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
 
 
-def clear_ai_plan() -> None:
-    st.session_state.schedule_df = pd.DataFrame()
-    st.session_state.unscheduled = []
+def new_event(title: str, start: datetime, end: datetime, location: str,
+              kind: str, material: str | None = None) -> dict:
+    return {
+        "id": uuid.uuid4().hex[:12],
+        "title": title,
+        "start": start,
+        "end": end,
+        "location": location,
+        "kind": kind,
+        "material": material or MATERIAL_BY_KIND.get(kind, "stone"),
+    }
 
 
-def normalized_schedule_df() -> pd.DataFrame:
-    df = st.session_state.get("schedule_df", pd.DataFrame())
-    if df is None or df.empty:
-        return pd.DataFrame()
-    out = df.copy()
-    out["start"] = pd.to_datetime(out["start"])
-    out["end"] = pd.to_datetime(out["end"])
+def serialize_events(events: list[dict]) -> str:
+    return json.dumps(
+        [{**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()} for e in events],
+        ensure_ascii=False, sort_keys=True,
+    )
+
+
+def deserialize_events(payload: str) -> list[dict]:
+    out = []
+    try:
+        rows = json.loads(payload or "[]")
+    except json.JSONDecodeError:
+        return out
+    for r in rows if isinstance(rows, list) else []:
+        try:
+            out.append({
+                "id": str(r.get("id") or uuid.uuid4().hex[:12]),
+                "title": str(r["title"]),
+                "start": datetime.fromisoformat(r["start"]),
+                "end": datetime.fromisoformat(r["end"]),
+                "location": str(r.get("location", "")),
+                "kind": str(r.get("kind", "manual")),
+                "material": str(r.get("material", "stone")),
+            })
+        except (KeyError, TypeError, ValueError):
+            continue
     return out
 
 
-def manual_events_as_df() -> pd.DataFrame:
-    events = st.session_state.get("manual_events", [])
+def sync_with_browser() -> None:
+    """Load saved events once per session, then write every change back."""
+    if not st.session_state.restored:
+        result = browser_store(data={"save": None}, key="browser_store_load",
+                               on_loaded_change=lambda: None)
+        loaded = getattr(result, "loaded", None)
+        if loaded is not None:
+            st.session_state.events = deserialize_events(loaded) + st.session_state.events
+            st.session_state.restored = True
+            st.rerun()
+    else:
+        browser_store(data={"save": serialize_events(st.session_state.events)},
+                      key="browser_store_save")
+
+
+def add_events(new: list[dict]) -> int:
+    """Append events, skipping exact duplicates. Returns how many were added."""
+    seen = {(e["title"], e["start"], e["end"]) for e in st.session_state.events}
+    added = 0
+    for e in new:
+        k = (e["title"], e["start"], e["end"])
+        if k not in seen:
+            st.session_state.events.append(e)
+            seen.add(k)
+            added += 1
+    return added
+
+
+def ui_events_df() -> pd.DataFrame:
+    """Calendar display and .ics export share exactly the same event list."""
+    events = st.session_state.get("events", [])
     if not events:
-        return pd.DataFrame()
-    return pd.DataFrame(
+        return pd.DataFrame(columns=["start", "end", "title", "location", "block_type", "notes", "material", "id"])
+    df = pd.DataFrame(
         [
             {
                 "start": pd.Timestamp(e["start"]),
@@ -151,20 +232,14 @@ def manual_events_as_df() -> pd.DataFrame:
                 "title": e["title"],
                 "location": e["location"],
                 "block_type": "manual_event",
-                "needs_ai_prep": False,
-                "prep_topic": "",
-                "notes": "manual calendar entry",
-                "task_id": e["id"],
-                "material": "ink",
+                "notes": "",
+                "material": e["material"],
+                "id": e["id"],
             }
             for e in events
         ]
     )
-
-
-def ui_events_df() -> pd.DataFrame:
-    """Calendar display and .ics export share exactly the same event list."""
-    return merge_calendar_events(normalized_schedule_df(), manual_events_as_df())
+    return df.sort_values(["start", "end", "title"]).reset_index(drop=True)
 
 
 # -----------------------------------------------------------------------------
@@ -362,20 +437,15 @@ def render_year(year: int, events: pd.DataFrame, today: date) -> None:
 
 
 def fixed_calendar_events() -> list[CalendarEvent]:
-    out: list[CalendarEvent] = []
-    for e in st.session_state.get("manual_events", []):
-        out.append(
-            CalendarEvent(
-                title=e["title"],
-                start=e["start"],
-                end=e["end"],
-                location=e.get("location", "home"),
-                buffer_before_min=int(e.get("buffer", 10)),
-                buffer_after_min=int(e.get("buffer", 10)),
-                source="manual_calendar",
-            )
+    return [
+        CalendarEvent(
+            title=e["title"], start=e["start"], end=e["end"],
+            location=e.get("location") or "home",
+            buffer_before_min=DEFAULT_BUFFER_MIN, buffer_after_min=DEFAULT_BUFFER_MIN,
+            source="calendar",
         )
-    return out
+        for e in st.session_state.events
+    ]
 
 
 def info(body: str) -> None:
@@ -395,19 +465,52 @@ def transcribe(audio_bytes: bytes) -> str:
     return recognizer.recognize_google(audio_data)
 
 
-def build_ai_schedule(text: str, now: datetime) -> None:
+def jump_to(d: date) -> None:
+    st.session_state.selected_date = d
+    st.session_state.calendar_cursor = date(d.year, d.month, 1)
+
+
+def build_ai_schedule(text: str, now: datetime) -> int:
+    """Place the typed plans around existing events and append them."""
     tasks = parse_spoken_todo(text, now=now)
     for task in tasks:
         task.buffer_before_min = DEFAULT_BUFFER_MIN
         task.buffer_after_min = DEFAULT_BUFFER_MIN
     blocks, unscheduled = optimize_calendar(tasks, fixed_events=fixed_calendar_events())
-    schedule_df = blocks_to_dataframe(blocks)
-    st.session_state.schedule_df = schedule_df
     st.session_state.unscheduled = unscheduled
-    if not schedule_df.empty:
-        first = pd.Timestamp(schedule_df["start"].min()).date()
-        st.session_state.selected_date = first
-        st.session_state.calendar_cursor = date(first.year, first.month, 1)
+    df = blocks_to_dataframe(blocks)
+    if df.empty:
+        return 0
+    # Blocks without a task_id are the existing events passed in as constraints.
+    planned = merge_calendar_events(df[df["task_id"].astype(str) != ""], None)
+    new = [
+        new_event(str(r["title"]), pd.Timestamp(r["start"]).to_pydatetime(),
+                  pd.Timestamp(r["end"]).to_pydatetime(), str(r["location"]), "ai", str(r["material"]))
+        for _, r in planned.iterrows()
+    ]
+    if new:
+        jump_to(min(e["start"] for e in new).date())
+    return add_events(new)
+
+
+def import_ics(uploaded, timezone_name: str) -> None:
+    raw = uploaded.getvalue()
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest == st.session_state.last_import_hash:
+        return
+    st.session_state.last_import_hash = digest
+    try:
+        parsed = parse_ics(raw.decode("utf-8", errors="replace"), timezone_name)
+    except ValueError:
+        parsed = []
+    added = add_events([
+        new_event(p["title"], p["start"], p["end"], p["location"], "imported") for p in parsed
+    ])
+    if added:
+        jump_to(min(p["start"] for p in parsed).date())
+        st.toast(f"Imported {added} event(s).")
+        st.rerun()
+    st.toast("No new events found in that file.")
 
 
 # -----------------------------------------------------------------------------
@@ -423,7 +526,10 @@ head_l.markdown('<p class="app-title">AI Calendar Organizer</p>', unsafe_allow_h
 with head_info:
     info(
         "Speak or type your plans and the AI places them on the calendar, "
-        "around your fixed appointments, with travel and buffer time protected.\n\n"
+        "around your existing events, with travel and buffer time protected.\n\n"
+        "Your events are saved in this browser only. To move them to another "
+        "device or browser, export with **⬇ .ics** and import with **⬆ .ics**. "
+        "The .ics file also opens in Google Calendar and Apple Calendar.\n\n"
         f"**Author:** {AUTHOR}  \n**Advisor:** {ADVISOR}"
     )
 timezone_name = head_tz.selectbox(
@@ -441,14 +547,16 @@ except Exception:
     now = datetime.now().replace(second=0, microsecond=0)
 
 session_defaults(now.date())
+if st.session_state.pop("clear_todo", False):
+    st.session_state.todo_input = ""
 events = ui_events_df()
 
 cal_col, side_col = st.columns([2.7, 1.1], gap="large")
 
 # ----------------------------- Calendar ------------------------------------
 with cal_col:
-    n_prev, n_today, n_next, n_label, n_view, n_ics = st.columns(
-        [0.6, 0.8, 0.6, 2.2, 2.0, 1.1], vertical_alignment="center"
+    n_prev, n_today, n_next, n_label, n_view, n_out, n_in = st.columns(
+        [0.6, 0.8, 0.6, 2.0, 1.9, 0.8, 0.8], vertical_alignment="center"
     )
     view = n_view.segmented_control(
         "View", ["Month", "Week", "Year"], default="Month",
@@ -460,9 +568,7 @@ with cal_col:
         if view == "Month":
             st.session_state.calendar_cursor = add_months(cur, step)
         elif view == "Week":
-            st.session_state.selected_date += timedelta(days=7 * step)
-            sd = st.session_state.selected_date
-            st.session_state.calendar_cursor = date(sd.year, sd.month, 1)
+            jump_to(st.session_state.selected_date + timedelta(days=7 * step))
         else:
             st.session_state.calendar_cursor = date(cur.year + step, 1, 1)
 
@@ -471,8 +577,7 @@ with cal_col:
     if n_next.button("→", use_container_width=True, help="Next"):
         shift(1)
     if n_today.button("Today", use_container_width=True):
-        st.session_state.selected_date = now.date()
-        st.session_state.calendar_cursor = date(now.year, now.month, 1)
+        jump_to(now.date())
 
     if view == "Month":
         label = st.session_state.calendar_cursor.strftime("%B %Y")
@@ -483,10 +588,10 @@ with cal_col:
         label = str(st.session_state.calendar_cursor.year)
     n_label.markdown(f'<p class="period-label">{esc(label)}</p>', unsafe_allow_html=True)
 
-    with n_ics:
+    with n_out:
         if events.empty:
             st.button("⬇ .ics", disabled=True, use_container_width=True,
-                      help="Add events first, then export them to Google or Apple Calendar.")
+                      help="Add events first, then export them.")
         else:
             st.download_button(
                 "⬇ .ics",
@@ -496,11 +601,19 @@ with cal_col:
                 mime="text/calendar; charset=utf-8",
                 use_container_width=True,
                 help=(
-                    "Download all events as an .ics file. Google Calendar: Settings → "
-                    "Import & export → Import. Apple Calendar: File → Import. "
-                    "Reminders 15 min, 1 hour and 1 day before are included."
+                    "Download all events as an .ics file, with reminders 15 min, 1 hour "
+                    "and 1 day before. Google Calendar: Settings → Import & export → "
+                    "Import. Apple Calendar: File → Import."
                 ),
             )
+    with n_in:
+        with st.popover("⬆ .ics", use_container_width=True, help="Import events from an .ics file"):
+            uploaded = st.file_uploader(
+                "Import an .ics file (from this app, Google Calendar or Apple Calendar)",
+                type=["ics"], key="ics_upload",
+            )
+            if uploaded is not None:
+                import_ics(uploaded, timezone_name)
 
     if view == "Month":
         render_month(st.session_state.calendar_cursor, st.session_state.selected_date, events, now.date())
@@ -517,10 +630,9 @@ with side_col:
         info(
             "Record your voice or type, one plan per line or sentence. The AI reads "
             "the day, time, length, place and priority, then finds a free slot.\n\n"
-            "Plans with a set time (\"at 10am\") stay fixed. Others are placed in the "
-            f"best open slot, with {DEFAULT_BUFFER_MIN} minutes of buffer before and after.\n\n"
-            "Pressing the button again rebuilds the AI plan from the text box. "
-            "Manual entries below are always kept."
+            "Plans with a set time (\"at 10am\") stay fixed. Others go in the best "
+            f"open slot, with {DEFAULT_BUFFER_MIN} minutes of buffer before and after, "
+            "and never on top of events already on your calendar."
         )
 
     audio = st.audio_input("Voice", label_visibility="collapsed")
@@ -546,7 +658,10 @@ with side_col:
     )
     if st.button("Add to calendar", type="primary", use_container_width=True,
                  disabled=not st.session_state.todo_input.strip()):
-        build_ai_schedule(st.session_state.todo_input, now)
+        added = build_ai_schedule(st.session_state.todo_input, now)
+        st.session_state.clear_todo = True
+        if added:
+            st.toast(f"Added {added} event(s).")
         st.rerun()
 
     unscheduled = st.session_state.get("unscheduled", [])
@@ -569,29 +684,35 @@ with side_col:
             st.warning("Enter a title.")
         else:
             start = datetime.combine(event_date, event_time)
-            st.session_state.manual_events.append(
-                {
-                    "id": f"M{len(st.session_state.manual_events) + 1:03d}",
-                    "title": title.strip(),
-                    "start": start,
-                    "end": start + timedelta(minutes=int(duration)),
-                    "location": location.strip() or "home",
-                    "buffer": DEFAULT_BUFFER_MIN,
-                }
-            )
-            # A new fixed entry can conflict with an earlier AI plan; rebuild it.
-            if st.session_state.todo_input.strip() and not normalized_schedule_df().empty:
-                build_ai_schedule(st.session_state.todo_input, now)
-            st.session_state.selected_date = event_date
-            st.session_state.calendar_cursor = date(event_date.year, event_date.month, 1)
+            add_events([new_event(title.strip(), start, start + timedelta(minutes=int(duration)),
+                                  location.strip() or "home", "manual")])
+            st.session_state.unscheduled = []
+            jump_to(event_date)
             st.rerun()
 
-    if st.session_state.manual_events:
+    if st.session_state.events:
         with st.popover("Remove an entry", use_container_width=True):
-            labels = [f"{e['start']:%b %d %H:%M} · {e['title']}" for e in st.session_state.manual_events]
-            for i, lbl in enumerate(labels):
-                if st.button(f"✕  {lbl}", key=f"rm_{i}", use_container_width=True):
-                    st.session_state.manual_events.pop(i)
-                    if st.session_state.todo_input.strip() and not normalized_schedule_df().empty:
-                        build_ai_schedule(st.session_state.todo_input, now)
+            ordered = sorted(st.session_state.events, key=lambda e: e["start"])
+            choice = st.selectbox(
+                "Event", ordered, format_func=lambda e: f"{e['start']:%b %d %H:%M} · {e['title']}",
+                label_visibility="collapsed",
+            )
+            r1, r2 = st.columns(2)
+            if r1.button("Delete", type="primary", use_container_width=True):
+                st.session_state.events = [e for e in st.session_state.events if e["id"] != choice["id"]]
+                st.rerun()
+            if r2.button("Delete all", use_container_width=True):
+                st.session_state.confirm_clear = True
+            if st.session_state.get("confirm_clear"):
+                st.caption(f"Delete all {len(st.session_state.events)} events? This can't be undone.")
+                k1, k2 = st.columns(2)
+                if k1.button("Yes, delete all", use_container_width=True):
+                    st.session_state.events = []
+                    st.session_state.confirm_clear = False
                     st.rerun()
+                if k2.button("Cancel", use_container_width=True):
+                    st.session_state.confirm_clear = False
+                    st.rerun()
+
+# Load saved events on first run; afterwards save every change to the browser.
+sync_with_browser()
