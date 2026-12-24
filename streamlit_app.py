@@ -328,6 +328,8 @@ def inject_theme(p: dict[str, str]) -> None:
           --card: {p['card']}; --coral: {p['coral']}; --muted: {p['muted']};
           --muted-fg: {p['muted_fg']}; --on-coral: {text_on(p['coral'])};
           --cal-h: max(600px, calc(100vh - 190px));
+          /* One type scale for the whole app. */
+          --fs-xl: 2rem; --fs-l: 1.125rem; --fs-m: .875rem; --fs-s: .75rem;
         }}
         html, body, [data-testid="stAppViewContainer"], .stApp {{
           background: var(--cream) !important; color: var(--ink) !important;
@@ -336,11 +338,11 @@ def inject_theme(p: dict[str, str]) -> None:
         [data-testid="stHeader"] {{ display: none !important; }}
         .block-container {{ max-width: 1400px; padding-top: 1.6rem; padding-bottom: 1.5rem; }}
         h1, h2, h3, h4, p, label, .stMarkdown {{ color: var(--ink); }}
-        .app-title {{ font-size: 2.2rem !important; font-weight: 850; letter-spacing: -.035em; line-height: 1.15 !important;
+        .app-title {{ font-size: var(--fs-xl) !important; font-weight: 850; letter-spacing: -.035em; line-height: 1.15 !important;
           margin: 0; display: inline-flex; align-items: center; color: var(--ink); }}
-        .period-label {{ text-align:center; text-transform:uppercase; font-weight:800; font-size:1.15rem; margin:0; }}
-        .side-label {{ font-weight: 800; font-size: 1.05rem; margin: 0; line-height: 2.5rem; }}
-        .field-label {{ font-size: .875rem; margin: 0 0 -.25rem; display:flex; justify-content:space-between; }}
+        .period-label {{ text-align:center; text-transform:uppercase; font-weight:800; font-size: var(--fs-l) !important; margin:0; }}
+        .side-label {{ font-weight: 800; font-size: var(--fs-l) !important; margin: 0; line-height: 2.5rem; }}
+        .field-label {{ font-size: var(--fs-m) !important; margin: 0 0 -.25rem; display:flex; justify-content:space-between; }}
         .field-label .dur {{ color: var(--muted-fg); }}
         .dash {{ text-align:center; margin:0; color: var(--muted-fg); font-weight: 700; }}
 
@@ -365,7 +367,7 @@ def inject_theme(p: dict[str, str]) -> None:
         /* The plans box grows to fill the space above New event. */
         .st-key-todo_input {{ flex: 1 1 auto; display: flex; flex-direction: column; }}
         .st-key-todo_input div:has(textarea) {{ flex: 1 1 auto; display: flex; flex-direction: column; height: auto !important; }}
-        .st-key-todo_input textarea {{ flex: 1 1 auto; height: auto !important; min-height: 110px; }}
+        .st-key-todo_input textarea {{ flex: 1 1 auto; height: auto !important; min-height: 110px; max-height: 300px; }}
         .st-key-gear button {{
           border: none !important; background: transparent !important; padding: 0 !important;
           min-height: 0 !important; color: var(--ink) !important;
@@ -379,7 +381,7 @@ def inject_theme(p: dict[str, str]) -> None:
         }}
         [class*="st-key-info_"] [data-testid="stPopoverButton"] {{
           border: none !important; background: transparent !important; padding: 0 .2rem !important;
-          min-height: 0 !important; font-size: 1.1rem !important; color: var(--muted-fg) !important;
+          min-height: 0 !important; font-size: var(--fs-m) !important; color: var(--muted-fg) !important;
         }}
         [class*="st-key-info_"] [data-testid="stPopoverButton"]:hover {{ color: var(--coral) !important; }}
         [class*="st-key-info_"] [data-testid="stIconMaterial"] {{ display: none; }}
@@ -392,44 +394,53 @@ def inject_theme(p: dict[str, str]) -> None:
         .st-key-side {{ flex: 1 1 auto; }}
         [data-testid="stLayoutWrapper"]:has(> .st-key-ne_wrap) {{ margin-top: auto; }}
 
+        /* Streamlit widgets, captions, dialogs and toasts use the body size. */
+        :is(.stApp, [role="dialog"]) :is(p, li, label, input, textarea, button, [role="spinbutton"],
+          [data-testid="stCaptionContainer"], [data-baseweb="select"] div, [data-testid="stAlertContentWarning"]) {{
+          font-size: var(--fs-m);
+        }}
+        :is(.stApp, [role="dialog"]) [data-testid="stCaptionContainer"] p,
+        :is(.stApp, [role="dialog"]) [data-testid="stTooltipContent"] p {{ font-size: var(--fs-s); }}
+        [role="dialog"] h2, [role="dialog"] h2 * {{ font-size: var(--fs-l) !important; font-weight: 800 !important; }}
+        [data-baseweb="popover"] li, [data-baseweb="popover"] li * {{ font-size: var(--fs-m) !important; }}
+
         /* Calendar */
         .month-grid {{ display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:1px; height: var(--cal-h);
           background:var(--stone); border:1px solid var(--stone); border-radius:6px; overflow:hidden; }}
         .weekday {{ background:var(--cream); padding:.6rem .3rem; text-align:center;
-          font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.65rem;
+          font-size: var(--fs-s);
           text-transform:uppercase; letter-spacing:.11em; color:var(--muted-fg); }}
         .day-cell {{ min-height:0; background:var(--card); padding:.45rem; overflow:hidden; }}
         .day-cell.outside {{ background:color-mix(in srgb, var(--muted) 45%, var(--cream) 55%); opacity:.68; }}
         .day-cell.selected {{ box-shadow: inset 0 -5px 0 var(--coral); }}
-        .day-number {{ display:inline-block; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
-          font-size:.78rem; font-weight:750; margin-bottom:.35rem; }}
+        .day-number {{ display:inline-block; font-size: var(--fs-s); font-weight:750; margin-bottom:.35rem; }}
         .day-number.today {{ background:var(--ink); color:var(--cream); padding:.12rem .34rem; border-radius:3px; }}
         .event-chip {{ display:block; width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
-          border-radius:3px; padding:.22rem .34rem; margin-bottom:.22rem; font-size:.67rem; font-weight:720; }}
+          border-radius:3px; padding:.22rem .34rem; margin-bottom:.22rem; font-size: var(--fs-s); font-weight:720; }}
         .chip-coral {{ background:var(--coral); color:var(--on-coral); }}
         .chip-stone {{ background:var(--stone); color:var(--ink); }}
         .chip-ink {{ background:var(--ink); color:var(--cream); }}
         .chip-soft {{ background:color-mix(in srgb, var(--coral) 22%, var(--cream) 78%); color:var(--ink); }}
-        .more-chip {{ font-size:.62rem; color:var(--muted-fg); font-family:ui-monospace,monospace; }}
+        .more-chip {{ font-size: var(--fs-s); color:var(--muted-fg); }}
 
         .week-grid {{ display:grid; grid-template-columns:repeat(7,minmax(120px,1fr)); gap:1px; min-height: var(--cal-h);
           background:var(--stone); border:1px solid var(--stone); border-radius:6px; overflow-x:auto; }}
         .week-day {{ background:var(--card); padding:.6rem; }}
         .week-day.selected {{ box-shadow: inset 0 5px 0 var(--coral); }}
         .week-head {{ border-bottom:1px solid var(--stone); padding-bottom:.45rem; margin-bottom:.55rem; }}
-        .week-name {{ font-family:ui-monospace,monospace; font-size:.62rem; text-transform:uppercase; color:var(--muted-fg); }}
-        .week-date {{ font-size:1.2rem; font-weight:800; }}
+        .week-name {{ font-size: var(--fs-s); text-transform:uppercase; color:var(--muted-fg); }}
+        .week-date {{ font-size: var(--fs-l); font-weight:800; }}
         .week-date.today {{ color: var(--coral); }}
         .week-event {{ border-left:4px solid var(--coral); background:var(--cream); padding:.45rem .5rem; margin-bottom:.5rem; border-radius:3px; }}
-        .week-time {{ font-family:ui-monospace,monospace; font-size:.62rem; color:var(--muted-fg); }}
-        .week-title {{ font-size:.76rem; font-weight:750; line-height:1.25; }}
-        .week-loc {{ font-size:.65rem; color:var(--muted-fg); }}
+        .week-time {{ font-size: var(--fs-s); color:var(--muted-fg); }}
+        .week-title {{ font-size: var(--fs-s); font-weight:750; line-height:1.25; }}
+        .week-loc {{ font-size: var(--fs-s); color:var(--muted-fg); }}
 
         .year-grid {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.8rem; min-height: var(--cal-h); }}
         .mini-month {{ background:var(--card); border:1px solid var(--stone); border-radius:5px; padding:.7rem; }}
-        .mini-title {{ font-family:ui-monospace,monospace; font-weight:800; text-transform:uppercase; font-size:.68rem; margin-bottom:.45rem; }}
+        .mini-title {{ font-weight:800; text-transform:uppercase; font-size: var(--fs-s); margin-bottom:.45rem; }}
         .mini-grid {{ display:grid; grid-template-columns:repeat(7,1fr); gap:2px; text-align:center; }}
-        .mini-day {{ font-size:.62rem; padding:2px; border-radius:2px; }}
+        .mini-day {{ font-size: var(--fs-s); padding:2px; border-radius:2px; }}
         .mini-day.has {{ background:color-mix(in srgb, var(--coral) 28%, var(--cream) 72%); font-weight:800; }}
         .mini-day.today {{ background:var(--ink); color:var(--cream); }}
         .mini-day.out {{ opacity:.25; }}
@@ -451,15 +462,15 @@ def inject_theme(p: dict[str, str]) -> None:
 
         .swatches {{ display:flex; gap:4px; margin:.1rem 0 .4rem; }}
         .swatches span {{ width:22px; height:22px; border-radius:4px; border:1px solid rgba(0,0,0,.15); }}
-        .detail-title {{ font-size:1.35rem; font-weight:850; margin:0 0 .3rem; }}
+        .detail-title {{ font-size: var(--fs-l) !important; font-weight:850; margin:0 0 .3rem; }}
         .detail-row {{ margin:.15rem 0; }}
-        .detail-tag {{ display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; padding:.1rem .45rem;
+        .detail-tag {{ display:inline-flex; align-items:center; gap:.35rem; font-size: var(--fs-s); padding:.1rem .45rem;
           border-radius:4px; background:var(--card); border:1px solid var(--stone); margin:.4rem .3rem 0 0; }}
         .dot {{ width:10px; height:10px; border-radius:50%; display:inline-block; }}
 
         @media (max-width: 900px) {{
           :root {{ --cal-h: 520px; }}
-          .event-chip {{ font-size:.56rem; }}
+          .event-chip {{ font-size: var(--fs-s); }}
           .year-grid {{ grid-template-columns:repeat(2,1fr); }}
         }}
         </style>
@@ -883,7 +894,7 @@ def settings_dialog(tz_options: list[str], tz_labels: dict[str, str]) -> None:
     if ss.events:
         if not ss.get("confirm_clear"):
             n = len(ss.events)
-            if st.button(f"Delete all {n} event{'s' if n != 1 else ''}", use_container_width=True):
+            if st.button("Delete 1 event" if n == 1 else f"Delete all {n} events", use_container_width=True):
                 ss.confirm_clear = True
                 st.rerun(scope="fragment")
         else:
