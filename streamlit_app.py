@@ -330,6 +330,9 @@ def inject_theme(p: dict[str, str]) -> None:
           --cal-h: max(600px, calc(100vh - 190px));
           /* One type scale for the whole app. */
           --fs-xl: 2rem; --fs-l: 1.125rem; --fs-m: .875rem; --fs-s: .75rem;
+          /* One size for every box, one corner, one spacing, one line height. */
+          --h: 2.5rem; --r: 8px; --gap: .75rem; --lh: 1.5;
+          --field: color-mix(in srgb, var(--cream) 88%, white 12%);
         }}
         html, body, [data-testid="stAppViewContainer"], .stApp {{
           background: var(--cream) !important; color: var(--ink) !important;
@@ -341,15 +344,19 @@ def inject_theme(p: dict[str, str]) -> None:
         .app-title {{ font-size: var(--fs-xl) !important; font-weight: 850; letter-spacing: -.035em; line-height: 1.15 !important;
           margin: 0; display: inline-flex; align-items: center; color: var(--ink); }}
         .period-label {{ text-align:center; text-transform:uppercase; font-weight:800; font-size: var(--fs-l) !important; margin:0; }}
-        .side-label {{ font-weight: 800; font-size: var(--fs-l) !important; margin: 0; line-height: 2.5rem; }}
-        .field-label {{ font-size: var(--fs-m) !important; margin: 0 0 -.25rem; display:flex; justify-content:space-between; }}
+        .side-label {{ font-weight: 800; font-size: var(--fs-l) !important; margin: 0; line-height: 1.3 !important; }}
+        .section-label {{ font-weight: 800; margin: .5rem 0 0; line-height: 1.3 !important; }}
+        .field-label {{ font-size: var(--fs-m) !important; margin: 0; display:flex; justify-content:space-between; line-height: var(--lh) !important; }}
+        /* Hand-made labels sit as close to their box as Streamlit's own labels. */
+        [data-testid="stElementContainer"]:has(.field-label, .section-label) {{ margin-bottom: calc(.25rem - var(--gap)); }}
         .field-label .dur {{ color: var(--muted-fg); }}
         .dash {{ text-align:center; margin:0; color: var(--muted-fg); font-weight: 700; }}
 
         div[data-testid="stButton"] > button,
         div[data-testid="stDownloadButton"] > button,
         div[data-testid="stPopover"] > div > button {{
-          border: 1.5px solid var(--ink) !important; border-radius: 5px !important;
+          border: 1px solid var(--ink) !important; border-radius: var(--r) !important;
+          min-height: var(--h) !important; height: var(--h); padding-top: 0 !important; padding-bottom: 0 !important;
           background: var(--card) !important; color: var(--ink) !important;
           box-shadow: none !important; font-weight: 700 !important;
         }}
@@ -376,7 +383,7 @@ def inject_theme(p: dict[str, str]) -> None:
         .st-key-gear button:hover {{ color: var(--coral) !important; }}
 
         div[data-baseweb="input"] > div, div[data-baseweb="select"] > div, textarea, input {{
-          background: color-mix(in srgb, var(--cream) 88%, white 12%) !important;
+          background: var(--field) !important;
           border-color: var(--stone) !important; color: var(--ink) !important;
         }}
         [class*="st-key-info_"] [data-testid="stPopoverButton"] {{
@@ -404,9 +411,48 @@ def inject_theme(p: dict[str, str]) -> None:
         [role="dialog"] h2, [role="dialog"] h2 * {{ font-size: var(--fs-l) !important; font-weight: 800 !important; }}
         [data-baseweb="popover"] li, [data-baseweb="popover"] li * {{ font-size: var(--fs-m) !important; }}
 
+
+        /* ---- Box sizes and spacing ---- */
+        [data-testid="stVerticalBlock"] {{ gap: var(--gap) !important; }}
+        /* Streamlit pulls each text block up by 1rem to cancel a paragraph margin;
+           drop both so every block is spaced by exactly --gap. */
+        [data-testid="stMarkdownContainer"] {{ margin-bottom: 0 !important; }}
+        [data-testid="stMarkdownContainer"] > :last-child {{ margin-bottom: 0 !important; }}
+        [data-testid="stHorizontalBlock"], [data-testid="stHorizontalBlock"] + div {{ column-gap: var(--gap) !important; }}
+        :is(.stApp, [role="dialog"]) :is(p, li, label, [data-testid="stMarkdownContainer"]) {{ line-height: var(--lh); }}
+        [data-testid="stWidgetLabel"] {{ min-height: 0 !important; margin-bottom: .25rem !important; }}
+        [data-testid="stWidgetLabel"] p {{ line-height: var(--lh) !important; }}
+        /* Text, date, time and select boxes: same height, corner, border and fill. */
+        [data-testid="stTextInputRootElement"], [data-testid="stDateInputField"],
+        [data-testid="stTimeInputTimeDisplay"], [data-testid="stSelectbox"] div:has(> input) {{
+          min-height: var(--h) !important; border-radius: var(--r) !important;
+          border: 1px solid var(--stone) !important; background: var(--field) !important;
+        }}
+        [data-testid="hidden-dateinput-container"], [data-testid="stTimeInputTimeDisplay"] div {{
+          border: none !important; background: transparent !important;
+        }}
+        [data-testid="stTextArea"] div:has(> textarea) {{ border-radius: var(--r) !important; border: 1px solid var(--stone) !important; }}
+        [data-testid="stTextArea"] textarea {{ line-height: var(--lh) !important; padding: .55rem .75rem !important; }}
+        /* Voice recorder: one box tall, same frame as the other boxes. */
+        [data-testid="stAudioInput"] > div:last-child {{
+          height: var(--h) !important; min-height: var(--h) !important; border-radius: var(--r) !important;
+          border: 1px solid var(--stone) !important; padding-top: 0 !important; padding-bottom: 0 !important;
+          background: var(--field) !important; overflow: hidden;
+        }}
+        [data-testid="stAudioInput"] > div:last-child div {{ background-color: transparent !important; }}
+        /* Month / Week / Year */
+        [data-testid="stButtonGroup"] button {{ height: var(--h) !important; min-height: var(--h) !important; }}
+        [data-testid="stButtonGroup"] button:first-child {{ border-radius: var(--r) 0 0 var(--r) !important; }}
+        [data-testid="stButtonGroup"] button:last-child {{ border-radius: 0 var(--r) var(--r) 0 !important; }}
+        [data-testid="stColorPickerBlock"] {{ width: var(--h) !important; height: var(--h) !important; border-radius: var(--r) !important; }}
+        [data-testid="stAlert"] > div {{ border-radius: var(--r) !important; }}
+        .st-key-ne_card, [data-testid="stPopoverBody"] {{ border-radius: var(--r) !important; }}
+        .st-key-side_head {{ height: var(--h); align-items: center !important; }}
+        .st-key-side_head > div {{ display: flex; align-items: center; }}
+
         /* Calendar */
         .month-grid {{ display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:1px; height: var(--cal-h);
-          background:var(--stone); border:1px solid var(--stone); border-radius:6px; overflow:hidden; }}
+          background:var(--stone); border:1px solid var(--stone); border-radius:var(--r); overflow:hidden; }}
         .weekday {{ background:var(--cream); padding:.6rem .3rem; text-align:center;
           font-size: var(--fs-s);
           text-transform:uppercase; letter-spacing:.11em; color:var(--muted-fg); }}
@@ -424,7 +470,7 @@ def inject_theme(p: dict[str, str]) -> None:
         .more-chip {{ font-size: var(--fs-s); color:var(--muted-fg); }}
 
         .week-grid {{ display:grid; grid-template-columns:repeat(7,minmax(120px,1fr)); gap:1px; min-height: var(--cal-h);
-          background:var(--stone); border:1px solid var(--stone); border-radius:6px; overflow-x:auto; }}
+          background:var(--stone); border:1px solid var(--stone); border-radius:var(--r); overflow-x:auto; }}
         .week-day {{ background:var(--card); padding:.6rem; }}
         .week-day.selected {{ box-shadow: inset 0 5px 0 var(--coral); }}
         .week-head {{ border-bottom:1px solid var(--stone); padding-bottom:.45rem; margin-bottom:.55rem; }}
@@ -436,8 +482,8 @@ def inject_theme(p: dict[str, str]) -> None:
         .week-title {{ font-size: var(--fs-s); font-weight:750; line-height:1.25; }}
         .week-loc {{ font-size: var(--fs-s); color:var(--muted-fg); }}
 
-        .year-grid {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.8rem; min-height: var(--cal-h); }}
-        .mini-month {{ background:var(--card); border:1px solid var(--stone); border-radius:5px; padding:.7rem; }}
+        .year-grid {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--gap); min-height: var(--cal-h); }}
+        .mini-month {{ background:var(--card); border:1px solid var(--stone); border-radius:var(--r); padding:.75rem; }}
         .mini-title {{ font-weight:800; text-transform:uppercase; font-size: var(--fs-s); margin-bottom:.45rem; }}
         .mini-grid {{ display:grid; grid-template-columns:repeat(7,1fr); gap:2px; text-align:center; }}
         .mini-day {{ font-size: var(--fs-s); padding:2px; border-radius:2px; }}
@@ -460,12 +506,12 @@ def inject_theme(p: dict[str, str]) -> None:
         .mini-day.pick:hover {{ outline: 1.5px solid var(--coral); }}
         [data-eid]:focus-visible, [data-day]:focus-visible {{ outline: 2px solid var(--coral); outline-offset: 1px; }}
 
-        .swatches {{ display:flex; gap:4px; margin:.1rem 0 .4rem; }}
+        .swatches {{ display:flex; gap:4px; margin:0; }}
         .swatches span {{ width:22px; height:22px; border-radius:4px; border:1px solid rgba(0,0,0,.15); }}
-        .detail-title {{ font-size: var(--fs-l) !important; font-weight:850; margin:0 0 .3rem; }}
-        .detail-row {{ margin:.15rem 0; }}
+        .detail-title {{ font-size: var(--fs-l) !important; font-weight:850; margin:0 0 .25rem; line-height:1.3 !important; }}
+        .detail-row {{ margin:0 0 .25rem; }}
         .detail-tag {{ display:inline-flex; align-items:center; gap:.35rem; font-size: var(--fs-s); padding:.1rem .45rem;
-          border-radius:4px; background:var(--card); border:1px solid var(--stone); margin:.4rem .3rem 0 0; }}
+          border-radius:var(--r); background:var(--card); border:1px solid var(--stone); margin:.25rem .25rem 0 0; line-height:var(--lh); }}
         .dot {{ width:10px; height:10px; border-radius:50%; display:inline-block; }}
 
         @media (max-width: 900px) {{
@@ -790,7 +836,6 @@ def event_dialog(eid: str) -> None:
             + f'<span class="detail-tag">{esc(KIND_LABELS.get(ev.get("kind"), "Event"))}</span>',
             unsafe_allow_html=True,
         )
-        st.write("")
         c1, c2 = st.columns(2)
         if c1.button("Edit", use_container_width=True):
             ss.editing_eid = eid
@@ -848,7 +893,9 @@ def settings_dialog(tz_options: list[str], tz_labels: dict[str, str]) -> None:
     ss = st.session_state
 
     names = list(PALETTES)
-    picked = st.radio("Theme color", names, index=names.index(ss.palette), horizontal=True)
+    st.markdown('<p class="section-label">Theme color</p>', unsafe_allow_html=True)
+    picked = st.radio("Theme color", names, index=names.index(ss.palette), horizontal=True,
+                      label_visibility="collapsed")
     st.markdown(
         '<div class="swatches">'
         + "".join(f'<span style="background:{PALETTES[picked][k]}"></span>' for k in ("coral", "ink", "stone", "card"))
@@ -861,16 +908,17 @@ def settings_dialog(tz_options: list[str], tz_labels: dict[str, str]) -> None:
 
     current = current_timezone()
     options = tz_options if current in tz_options else [current] + tz_options
-    chosen = st.selectbox("Timezone", options, index=options.index(current),
+    st.markdown('<p class="section-label">Timezone</p>', unsafe_allow_html=True)
+    chosen = st.selectbox("Timezone", options, index=options.index(current), label_visibility="collapsed",
                           format_func=lambda z: tz_labels.get(z, utc_label(z)))
     if chosen != current:
         ss.tz = chosen
         st.rerun()
 
-    st.markdown("**Groups**")
+    st.markdown('<p class="section-label">Groups</p>', unsafe_allow_html=True)
     st.caption("Give events a group to color them on the calendar.")
     for g in list(ss.groups):
-        c1, c2, c3 = st.columns([0.6, 4, 0.9], vertical_alignment="center")
+        c1, c2, c3 = st.columns([0.6, 4, 0.6], vertical_alignment="center")
         c1.color_picker("Color", value=g["color"], key=f"g_color_{g['id']}", label_visibility="collapsed",
                         on_change=_group_changed, args=(g["id"], "color"))
         c2.text_input("Name", value=g["name"], key=f"g_name_{g['id']}", label_visibility="collapsed",
@@ -889,7 +937,7 @@ def settings_dialog(tz_options: list[str], tz_labels: dict[str, str]) -> None:
     if ss.pop("redraw", False):
         st.rerun()
 
-    st.markdown("**Data**")
+    st.markdown('<p class="section-label">Data</p>', unsafe_allow_html=True)
     st.caption("Events are saved in this browser. Use ⬇ .ics and ⬆ .ics to move them to another device.")
     if ss.events:
         if not ss.get("confirm_clear"):
@@ -908,7 +956,6 @@ def settings_dialog(tz_options: list[str], tz_labels: dict[str, str]) -> None:
                 ss.confirm_clear = False
                 st.rerun(scope="fragment")
 
-    st.write("")
     if st.button("Done", type="primary", use_container_width=True):
         _close_settings()
         st.rerun()
@@ -1042,7 +1089,7 @@ with cal_col:
 
 # Input panel
 with side_col, st.container(key="side"):
-    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+    with st.container(horizontal=True, vertical_alignment="center", gap="small", key="side_head"):
         st.markdown('<p class="side-label">Tell AI your plans</p>', unsafe_allow_html=True)
         info(
             "Record your voice or type, one plan per line or sentence. The AI reads "
@@ -1091,7 +1138,7 @@ with side_col, st.container(key="side"):
     with st.container(key="ne_wrap"):
         st.markdown('<p class="side-label">New event</p>', unsafe_allow_html=True)
         with st.container(border=True, key="ne_card"):
-            st.text_input("Title", key="ne_title", placeholder="Event title", label_visibility="collapsed")
+            st.text_input("Title", key="ne_title", placeholder="Event title")
             st.date_input("Date", key="ne_date")
             time_range("ne")
             g1, g2 = st.columns(2)
