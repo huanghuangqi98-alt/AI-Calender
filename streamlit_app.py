@@ -10,6 +10,7 @@ import hashlib
 import html
 import io
 import json
+import re
 import uuid
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -37,13 +38,14 @@ st.set_page_config(
 AUTHOR = "Qi Huang"
 ADVISOR = "Dr. Qingyang Xiao"
 
-# Defaults that used to be sidebar settings.
 DEFAULT_BUFFER_MIN = 10
 REMINDER_MINUTES = [15, 60, 1440]
 
 PALETTES = {
     "Terra": {"ink": "#524646", "stone": "#A8A492", "cream": "#FCF2E5", "card": "#FAEAD6",
               "coral": "#EC5B38", "muted": "#C5BDB0", "muted_fg": "#6E665C"},
+    "Black": {"ink": "#111111", "stone": "#CFCFCF", "cream": "#FFFFFF", "card": "#F5F5F5",
+              "coral": "#111111", "muted": "#E4E4E4", "muted_fg": "#5C5C5C"},
     "Sage": {"ink": "#405247", "stone": "#C7D3C0", "cream": "#F7F4ED", "card": "#EDF0E6",
              "coral": "#A47C3B", "muted": "#D8DED2", "muted_fg": "#647066"},
     "Moss": {"ink": "#40513F", "stone": "#DCCFC0", "cream": "#FDF6ED", "card": "#F0E5D7",
@@ -57,11 +59,21 @@ PALETTES = {
 }
 DEFAULT_PALETTE = "Terra"
 
+DEFAULT_GROUPS = [
+    {"id": "personal", "name": "Personal", "color": "#E4572E"},
+    {"id": "work", "name": "Work", "color": "#2C7BB6"},
+    {"id": "study", "name": "Study", "color": "#8A5CC9"},
+    {"id": "health", "name": "Health", "color": "#2E9E5B"},
+]
+NEW_GROUP_COLORS = ["#F2A93B", "#D6457A", "#17A2B8", "#6C757D", "#8D6E63", "#3F51B5"]
+
 PLAN_PLACEHOLDER = (
     "Tomorrow 10am meeting at office for 1 hour.\n"
     "Saturday morning gym for 1 hour.\n"
     "Sunday evening write a research paper for 3 hours at library."
 )
+
+_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 def esc(value: object) -> str:
@@ -76,6 +88,17 @@ def add_months(d: date, months: int) -> date:
 
 def monday_of(d: date) -> date:
     return d - timedelta(days=d.weekday())
+
+
+def text_on(hex_color: str) -> str:
+    """Readable text color (dark or white) for a background color."""
+    r, g, b = (int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return "#1d1d1d" if 0.299 * r + 0.587 * g + 0.114 * b > 0.62 else "#ffffff"
+
+
+def fmt_minutes(minutes: int) -> str:
+    h, m = divmod(max(0, int(minutes)), 60)
+    return f"{h} h {m} min" if h and m else (f"{h} h" if h else f"{m} min")
 
 
 # -----------------------------------------------------------------------------
@@ -104,18 +127,22 @@ def detected_timezone() -> str | None:
 FIXED_ZONES = [f"Etc/GMT{-h:+d}" if h else "Etc/GMT" for h in range(-12, 15)]
 
 
-def timezone_options() -> tuple[list[str], dict[str, str], int]:
+def timezone_options() -> tuple[list[str], dict[str, str]]:
     auto = detected_timezone()
     options = ([auto] if auto else []) + [z for z in FIXED_ZONES if z != auto]
     labels = {z: utc_label(z) for z in options}
     if auto:
         labels[auto] = f"{labels[auto]} (auto)"
-    default = 0 if auto else options.index("Etc/GMT")
-    return options, labels, default
+    return options, labels
+
+
+def current_timezone() -> str:
+    chosen = st.session_state.get("tz")
+    return chosen or detected_timezone() or "Etc/GMT"
 
 
 # -----------------------------------------------------------------------------
-# State: one list of events, saved in the browser's localStorage
+# State: events, groups and theme, saved in the browser's localStorage
 # -----------------------------------------------------------------------------
 STORAGE_KEY = "ai-calendar-organizer.events.v1"
 
@@ -145,19 +172,34 @@ def session_defaults(today: date) -> None:
         "calendar_cursor": date(today.year, today.month, 1),
         "selected_date": today,
         "events": [],
+        "groups": [dict(g) for g in DEFAULT_GROUPS],
         "restored": False,
         "palette": DEFAULT_PALETTE,
+        "tz": None,
         "unscheduled": [],
         "last_audio_hash": None,
         "last_import_hash": None,
+        "settings_open": False,
+        # New event form
+        "ne_title": "",
+        "ne_date": today,
+        "ne_start": time(9, 0),
+        "ne_end": time(10, 0),
+        "ne_dur": 60,
+        "ne_group": "",
+        "ne_location": "",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
 
 
+def group_by_id(gid: str) -> dict | None:
+    return next((g for g in st.session_state.groups if g["id"] == gid), None)
+
+
 def new_event(title: str, start: datetime, end: datetime, location: str,
-              kind: str, material: str | None = None) -> dict:
+              kind: str, material: str | None = None, group: str = "") -> dict:
     return {
         "id": uuid.uuid4().hex[:12],
         "title": title,
@@ -166,34 +208,45 @@ def new_event(title: str, start: datetime, end: datetime, location: str,
         "location": location,
         "kind": kind,
         "material": material or MATERIAL_BY_KIND.get(kind, "stone"),
+        "group": group,
     }
 
 
-def serialize_state(events: list[dict], theme: str) -> str:
+def serialize_state() -> str:
+    ss = st.session_state
     return json.dumps(
         {
-            "theme": theme,
-            "events": [{**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()} for e in events],
+            "theme": ss.palette,
+            "groups": ss.groups,
+            "events": [{**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()} for e in ss.events],
         },
         ensure_ascii=False, sort_keys=True,
     )
 
 
-def deserialize_state(payload: str) -> tuple[list[dict], str | None]:
+def deserialize_state(payload: str) -> tuple[list[dict], str | None, list[dict] | None]:
     try:
         data = json.loads(payload or "[]")
     except json.JSONDecodeError:
-        return [], None
+        return [], None, None
     if isinstance(data, list):  # saves from before themes were stored
         data = {"events": data}
     if not isinstance(data, dict):
-        return [], None
+        return [], None, None
     theme = data.get("theme") if data.get("theme") in PALETTES else None
+
+    groups = None
+    if isinstance(data.get("groups"), list):
+        groups = []
+        for g in data["groups"]:
+            if isinstance(g, dict) and g.get("id") and _HEX_RE.match(str(g.get("color", ""))):
+                groups.append({"id": str(g["id"]), "name": str(g.get("name", "Group")), "color": g["color"]})
+
+    events = []
     rows = data.get("events")
-    out = []
     for r in rows if isinstance(rows, list) else []:
         try:
-            out.append({
+            events.append({
                 "id": str(r.get("id") or uuid.uuid4().hex[:12]),
                 "title": str(r["title"]),
                 "start": datetime.fromisoformat(r["start"]),
@@ -201,28 +254,30 @@ def deserialize_state(payload: str) -> tuple[list[dict], str | None]:
                 "location": str(r.get("location", "")),
                 "kind": str(r.get("kind", "manual")),
                 "material": str(r.get("material", "stone")),
+                "group": str(r.get("group", "")),
             })
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, AttributeError):
             continue
-    return out, theme
+    return events, theme, groups
 
 
 def sync_with_browser() -> None:
-    """Load saved events once per session, then write every change back."""
+    """Load saved data once per session, then write every change back."""
     if not st.session_state.restored:
         result = browser_store(data={"save": None}, key="browser_store_load",
                                on_loaded_change=lambda: None)
         loaded = getattr(result, "loaded", None)
         if loaded is not None:
-            saved_events, saved_theme = deserialize_state(loaded)
-            st.session_state.events = saved_events + st.session_state.events
-            if saved_theme:
-                st.session_state.palette = saved_theme
+            events, theme, groups = deserialize_state(loaded)
+            st.session_state.events = events + st.session_state.events
+            if theme:
+                st.session_state.palette = theme
+            if groups is not None:
+                st.session_state.groups = groups
             st.session_state.restored = True
             st.rerun()
     else:
-        browser_store(data={"save": serialize_state(st.session_state.events, st.session_state.palette)},
-                      key="browser_store_save")
+        browser_store(data={"save": serialize_state()}, key="browser_store_save")
 
 
 def add_events(new: list[dict]) -> int:
@@ -240,25 +295,25 @@ def add_events(new: list[dict]) -> int:
 
 def ui_events_df() -> pd.DataFrame:
     """Calendar display and .ics export share exactly the same event list."""
+    cols = ["start", "end", "title", "location", "block_type", "notes", "material", "id", "color"]
     events = st.session_state.get("events", [])
     if not events:
-        return pd.DataFrame(columns=["start", "end", "title", "location", "block_type", "notes", "material", "id"])
-    df = pd.DataFrame(
-        [
-            {
-                "start": pd.Timestamp(e["start"]),
-                "end": pd.Timestamp(e["end"]),
-                "title": e["title"],
-                "location": e["location"],
-                "block_type": "manual_event",
-                "notes": "",
-                "material": e["material"],
-                "id": e["id"],
-            }
-            for e in events
-        ]
-    )
-    return df.sort_values(["start", "end", "title"]).reset_index(drop=True)
+        return pd.DataFrame(columns=cols)
+    rows = []
+    for e in events:
+        g = group_by_id(e.get("group", ""))
+        rows.append({
+            "start": pd.Timestamp(e["start"]),
+            "end": pd.Timestamp(e["end"]),
+            "title": e["title"],
+            "location": e["location"],
+            "block_type": "manual_event",
+            "notes": "",
+            "material": e["material"],
+            "id": e["id"],
+            "color": g["color"] if g else "",
+        })
+    return pd.DataFrame(rows).sort_values(["start", "end", "title"]).reset_index(drop=True)
 
 
 # -----------------------------------------------------------------------------
@@ -271,33 +326,52 @@ def inject_theme(p: dict[str, str]) -> None:
         :root {{
           --ink: {p['ink']}; --stone: {p['stone']}; --cream: {p['cream']};
           --card: {p['card']}; --coral: {p['coral']}; --muted: {p['muted']};
-          --muted-fg: {p['muted_fg']};
+          --muted-fg: {p['muted_fg']}; --on-coral: {text_on(p['coral'])};
+          --cal-h: max(600px, calc(100vh - 190px));
         }}
         html, body, [data-testid="stAppViewContainer"], .stApp {{
           background: var(--cream) !important; color: var(--ink) !important;
         }}
-        [data-testid="stHeader"] {{ background: rgba(0,0,0,0) !important; }}
-        .block-container {{ max-width: 1400px; padding-top: 3.6rem; padding-bottom: 2rem; }}
+        /* Streamlit's own header and ⋮ menu are replaced by the ⚙ button. */
+        [data-testid="stHeader"] {{ display: none !important; }}
+        .block-container {{ max-width: 1400px; padding-top: 1.6rem; padding-bottom: 1.5rem; }}
         h1, h2, h3, h4, p, label, .stMarkdown {{ color: var(--ink); }}
-        .app-title {{ font-size: 1.5rem; font-weight: 850; letter-spacing: -.03em; margin: 0; }}
+        .app-title {{ font-size: 2.2rem !important; font-weight: 850; letter-spacing: -.035em; line-height: 1.15 !important;
+          margin: 0; display: inline-flex; align-items: center; color: var(--ink); }}
         .period-label {{ text-align:center; text-transform:uppercase; font-weight:800; font-size:1.15rem; margin:0; }}
-        .side-label {{ font-weight: 800; font-size: 1rem; margin: 0; }}
+        .side-label {{ font-weight: 800; font-size: 1.05rem; margin: 0; line-height: 2.5rem; }}
+        .field-label {{ font-size: .875rem; margin: 0 0 -.25rem; display:flex; justify-content:space-between; }}
+        .field-label .dur {{ color: var(--muted-fg); }}
+        .dash {{ text-align:center; margin:0; color: var(--muted-fg); font-weight: 700; }}
 
         div[data-testid="stButton"] > button,
         div[data-testid="stDownloadButton"] > button,
-        div[data-testid="stPopover"] > div > button,
-        div[data-testid="stFormSubmitButton"] > button {{
+        div[data-testid="stPopover"] > div > button {{
           border: 1.5px solid var(--ink) !important; border-radius: 5px !important;
           background: var(--card) !important; color: var(--ink) !important;
           box-shadow: none !important; font-weight: 700 !important;
         }}
         div[data-testid="stButton"] > button[kind="primary"],
-        div[data-testid="stDownloadButton"] > button[kind="primary"],
-        div[data-testid="stFormSubmitButton"] > button[kind="primaryFormSubmit"] {{
-          background: var(--coral) !important; color: var(--cream) !important; border-color: var(--coral) !important;
+        div[data-testid="stDownloadButton"] > button[kind="primary"] {{
+          background: var(--coral) !important; color: var(--on-coral) !important; border-color: var(--coral) !important;
         }}
+        div[data-testid="stButton"] > button[kind="primary"] *,
+        div[data-testid="stDownloadButton"] > button[kind="primary"] * {{ color: var(--on-coral) !important; }}
         div[data-testid="stButton"] > button:hover,
         div[data-testid="stDownloadButton"] > button:hover {{ border-color: var(--coral) !important; }}
+        div[data-baseweb="select"] > div:focus-within, div[data-baseweb="input"]:focus-within,
+        div[data-baseweb="textarea"]:focus-within {{ border-color: var(--coral) !important; }}
+
+        /* The plans box grows to fill the space above New event. */
+        .st-key-todo_input {{ flex: 1 1 auto; display: flex; flex-direction: column; }}
+        .st-key-todo_input div:has(textarea) {{ flex: 1 1 auto; display: flex; flex-direction: column; height: auto !important; }}
+        .st-key-todo_input textarea {{ flex: 1 1 auto; height: auto !important; min-height: 110px; }}
+        .st-key-gear button {{
+          border: none !important; background: transparent !important; padding: 0 !important;
+          min-height: 0 !important; color: var(--ink) !important;
+        }}
+        .st-key-gear button, .st-key-gear button * {{ font-size: 1.75rem !important; line-height: 1 !important; }}
+        .st-key-gear button:hover {{ color: var(--coral) !important; }}
 
         div[data-baseweb="input"] > div, div[data-baseweb="select"] > div, textarea, input {{
           background: color-mix(in srgb, var(--cream) 88%, white 12%) !important;
@@ -309,15 +383,22 @@ def inject_theme(p: dict[str, str]) -> None:
         }}
         [class*="st-key-info_"] [data-testid="stPopoverButton"]:hover {{ color: var(--coral) !important; }}
         [class*="st-key-info_"] [data-testid="stIconMaterial"] {{ display: none; }}
-        [data-testid="stForm"] {{ border: 1px solid var(--stone); background: var(--card); }}
+        .st-key-ne_card {{ background: var(--card); border-color: var(--stone) !important; }}
+
+        /* Two columns stretch to the same height; the New event card sits at
+           the bottom of the right column so both columns end together. */
+        .st-key-body [data-testid="stHorizontalBlock"] {{ align-items: stretch !important; }}
+        [data-testid="stLayoutWrapper"]:has(> .st-key-side) {{ flex: 1 1 auto; }}
+        .st-key-side {{ flex: 1 1 auto; }}
+        [data-testid="stLayoutWrapper"]:has(> .st-key-ne_wrap) {{ margin-top: auto; }}
 
         /* Calendar */
-        .month-grid {{ display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:1px;
+        .month-grid {{ display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:1px; height: var(--cal-h);
           background:var(--stone); border:1px solid var(--stone); border-radius:6px; overflow:hidden; }}
         .weekday {{ background:var(--cream); padding:.6rem .3rem; text-align:center;
           font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.65rem;
           text-transform:uppercase; letter-spacing:.11em; color:var(--muted-fg); }}
-        .day-cell {{ min-height:112px; background:var(--card); padding:.45rem; overflow:hidden; }}
+        .day-cell {{ min-height:0; background:var(--card); padding:.45rem; overflow:hidden; }}
         .day-cell.outside {{ background:color-mix(in srgb, var(--muted) 45%, var(--cream) 55%); opacity:.68; }}
         .day-cell.selected {{ box-shadow: inset 0 -5px 0 var(--coral); }}
         .day-number {{ display:inline-block; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -325,29 +406,30 @@ def inject_theme(p: dict[str, str]) -> None:
         .day-number.today {{ background:var(--ink); color:var(--cream); padding:.12rem .34rem; border-radius:3px; }}
         .event-chip {{ display:block; width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
           border-radius:3px; padding:.22rem .34rem; margin-bottom:.22rem; font-size:.67rem; font-weight:720; }}
-        .chip-coral {{ background:var(--coral); color:var(--cream); }}
+        .chip-coral {{ background:var(--coral); color:var(--on-coral); }}
         .chip-stone {{ background:var(--stone); color:var(--ink); }}
         .chip-ink {{ background:var(--ink); color:var(--cream); }}
         .chip-soft {{ background:color-mix(in srgb, var(--coral) 22%, var(--cream) 78%); color:var(--ink); }}
         .more-chip {{ font-size:.62rem; color:var(--muted-fg); font-family:ui-monospace,monospace; }}
 
-        .week-grid {{ display:grid; grid-template-columns:repeat(7,minmax(120px,1fr)); gap:1px;
+        .week-grid {{ display:grid; grid-template-columns:repeat(7,minmax(120px,1fr)); gap:1px; min-height: var(--cal-h);
           background:var(--stone); border:1px solid var(--stone); border-radius:6px; overflow-x:auto; }}
-        .week-day {{ min-height:350px; background:var(--card); padding:.6rem; }}
+        .week-day {{ background:var(--card); padding:.6rem; }}
         .week-day.selected {{ box-shadow: inset 0 5px 0 var(--coral); }}
         .week-head {{ border-bottom:1px solid var(--stone); padding-bottom:.45rem; margin-bottom:.55rem; }}
         .week-name {{ font-family:ui-monospace,monospace; font-size:.62rem; text-transform:uppercase; color:var(--muted-fg); }}
         .week-date {{ font-size:1.2rem; font-weight:800; }}
+        .week-date.today {{ color: var(--coral); }}
         .week-event {{ border-left:4px solid var(--coral); background:var(--cream); padding:.45rem .5rem; margin-bottom:.5rem; border-radius:3px; }}
         .week-time {{ font-family:ui-monospace,monospace; font-size:.62rem; color:var(--muted-fg); }}
         .week-title {{ font-size:.76rem; font-weight:750; line-height:1.25; }}
         .week-loc {{ font-size:.65rem; color:var(--muted-fg); }}
 
-        .year-grid {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.8rem; }}
+        .year-grid {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.8rem; min-height: var(--cal-h); }}
         .mini-month {{ background:var(--card); border:1px solid var(--stone); border-radius:5px; padding:.7rem; }}
         .mini-title {{ font-family:ui-monospace,monospace; font-weight:800; text-transform:uppercase; font-size:.68rem; margin-bottom:.45rem; }}
         .mini-grid {{ display:grid; grid-template-columns:repeat(7,1fr); gap:2px; text-align:center; }}
-        .mini-day {{ font-size:.58rem; padding:2px; border-radius:2px; }}
+        .mini-day {{ font-size:.62rem; padding:2px; border-radius:2px; }}
         .mini-day.has {{ background:color-mix(in srgb, var(--coral) 28%, var(--cream) 72%); font-weight:800; }}
         .mini-day.today {{ background:var(--ink); color:var(--cream); }}
         .mini-day.out {{ opacity:.25; }}
@@ -366,16 +448,17 @@ def inject_theme(p: dict[str, str]) -> None:
         .week-event[data-eid]:hover {{ box-shadow: 0 0 0 1.5px var(--coral); }}
         .mini-day.pick:hover {{ outline: 1.5px solid var(--coral); }}
         [data-eid]:focus-visible, [data-day]:focus-visible {{ outline: 2px solid var(--coral); outline-offset: 1px; }}
-        .week-date.today {{ color: var(--coral); }}
-        .swatches {{ display:flex; gap:4px; margin:.1rem 0 .6rem; }}
+
+        .swatches {{ display:flex; gap:4px; margin:.1rem 0 .4rem; }}
         .swatches span {{ width:22px; height:22px; border-radius:4px; border:1px solid rgba(0,0,0,.15); }}
         .detail-title {{ font-size:1.35rem; font-weight:850; margin:0 0 .3rem; }}
         .detail-row {{ margin:.15rem 0; }}
-        .detail-tag {{ display:inline-block; font-size:.75rem; padding:.1rem .45rem; border-radius:4px;
-          background:var(--card); border:1px solid var(--stone); margin-top:.4rem; }}
+        .detail-tag {{ display:inline-flex; align-items:center; gap:.35rem; font-size:.75rem; padding:.1rem .45rem;
+          border-radius:4px; background:var(--card); border:1px solid var(--stone); margin:.4rem .3rem 0 0; }}
+        .dot {{ width:10px; height:10px; border-radius:50%; display:inline-block; }}
 
         @media (max-width: 900px) {{
-          .day-cell {{ min-height:80px; padding:.3rem; }}
+          :root {{ --cal-h: 520px; }}
           .event-chip {{ font-size:.56rem; }}
           .year-grid {{ grid-template-columns:repeat(2,1fr); }}
         }}
@@ -385,37 +468,39 @@ def inject_theme(p: dict[str, str]) -> None:
     )
 
 
+# -----------------------------------------------------------------------------
+# Calendar renderers. Clickable parts carry data attributes that the calendar
+# component turns into events for Python:
+#   data-eid  -> open that event's details
+#   data-day  -> select that day (data-view optionally switches the view)
+# -----------------------------------------------------------------------------
 def events_on_day(events: pd.DataFrame, d: date) -> pd.DataFrame:
     if events.empty:
         return events
-    mask = events["start"].dt.date == d
-    return events.loc[mask].sort_values("start")
+    return events.loc[events["start"].dt.date == d].sort_values("start")
 
 
-def chip_class(material: str) -> str:
-    return {
-        "coral": "chip-coral",
-        "stone": "chip-stone",
-        "ink": "chip-ink",
-        "soft": "chip-soft",
-    }.get(str(material), "chip-stone")
+CHIP_CLASS = {"coral": "chip-coral", "stone": "chip-stone", "ink": "chip-ink", "soft": "chip-soft"}
 
 
-# Each renderer returns HTML. Clickable parts carry data attributes that the
-# calendar component turns into events for Python:
-#   data-eid  -> open that event's details
-#   data-day  -> select that day (data-view optionally switches the view)
 def _event_attrs(row) -> str:
     return f'data-eid="{esc(row["id"])}" role="button" tabindex="0"'
 
 
+def _chip_style(row) -> tuple[str, str]:
+    color = str(row.get("color") or "")
+    if _HEX_RE.match(color):
+        return "event-chip", f' style="background:{color};color:{text_on(color)}"'
+    return f'event-chip {CHIP_CLASS.get(str(row.get("material")), "chip-stone")}', ""
+
+
 def render_month(cursor: date, selected: date, events: pd.DataFrame, today: date) -> str:
     cal = calendar.Calendar(firstweekday=0)
-    days = [d for week in cal.monthdatescalendar(cursor.year, cursor.month) for d in week]
-    parts = ['<div class="month-grid">']
+    weeks = cal.monthdatescalendar(cursor.year, cursor.month)
+    parts = [f'<div class="month-grid" style="grid-template-rows:auto repeat({len(weeks)},minmax(0,1fr))">']
     for name in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]:
         parts.append(f'<div class="weekday">{name}</div>')
-    for d in days:
+    for d in (d for week in weeks for d in week):
         classes = ["day-cell"]
         if d.month != cursor.month:
             classes.append("outside")
@@ -425,10 +510,10 @@ def render_month(cursor: date, selected: date, events: pd.DataFrame, today: date
         parts.append(f'<div class="{" ".join(classes)}" data-day="{d.isoformat()}"><span class="{ncls}">{d.day}</span>')
         de = events_on_day(events, d)
         for _, row in de.head(3).iterrows():
+            cls, style = _chip_style(row)
             t = pd.Timestamp(row["start"]).strftime("%H:%M")
-            cls = chip_class(row.get("material", "stone"))
             parts.append(
-                f'<span class="event-chip {cls}" {_event_attrs(row)} title="{esc(row["title"])}">'
+                f'<span class="{cls}"{style} {_event_attrs(row)} title="{esc(row["title"])}">'
                 f'{t} · {esc(row["title"])}</span>'
             )
         if len(de) > 3:
@@ -457,11 +542,11 @@ def render_week(selected: date, events: pd.DataFrame, today: date) -> str:
         if de.empty:
             parts.append('<div class="more-chip">Open day</div>')
         for _, row in de.iterrows():
-            start_t = pd.Timestamp(row["start"]).strftime("%H:%M")
-            end_t = pd.Timestamp(row["end"]).strftime("%H:%M")
+            color = str(row.get("color") or "")
+            style = f' style="border-left-color:{color}"' if _HEX_RE.match(color) else ""
             parts.append(
-                f'<div class="week-event" {_event_attrs(row)}>'
-                f'<div class="week-time">{start_t}–{end_t}</div>'
+                f'<div class="week-event"{style} {_event_attrs(row)}>'
+                f'<div class="week-time">{pd.Timestamp(row["start"]):%H:%M}–{pd.Timestamp(row["end"]):%H:%M}</div>'
                 f'<div class="week-title">{esc(row["title"])}</div>'
                 f'<div class="week-loc">{esc(row.get("location", ""))}</div>'
                 "</div>"
@@ -521,6 +606,9 @@ export default function ({ data, parentElement, setTriggerValue }) {
 calendar_view = st.components.v2.component("calendar_view", js=_CALENDAR_JS, isolate_styles=False)
 
 
+# -----------------------------------------------------------------------------
+# Actions
+# -----------------------------------------------------------------------------
 def fixed_calendar_events() -> list[CalendarEvent]:
     return [
         CalendarEvent(
@@ -553,6 +641,7 @@ def transcribe(audio_bytes: bytes) -> str:
 def jump_to(d: date) -> None:
     st.session_state.selected_date = d
     st.session_state.calendar_cursor = date(d.year, d.month, 1)
+    st.session_state.pending_ne_date = d  # applied before the New event form is drawn
 
 
 def build_ai_schedule(text: str, now: datetime) -> int:
@@ -598,59 +687,219 @@ def import_ics(uploaded, timezone_name: str) -> None:
     st.toast("No new events found in that file.")
 
 
+# -----------------------------------------------------------------------------
+# Shared form pieces: one start–end time control, and the group picker
+# -----------------------------------------------------------------------------
+_BASE_DAY = date(2000, 1, 1)
+
+
+def _shift(t: time, minutes: int) -> time:
+    out = datetime.combine(_BASE_DAY, t) + timedelta(minutes=minutes)
+    return out.time() if out.date() == _BASE_DAY else time(23, 59)
+
+
+def _minutes_between(a: time, b: time) -> int:
+    return int((datetime.combine(_BASE_DAY, b) - datetime.combine(_BASE_DAY, a)).total_seconds() // 60)
+
+
+def _start_changed(prefix: str) -> None:
+    """Moving the start keeps the length: the end moves with it."""
+    ss = st.session_state
+    start = ss[f"{prefix}_start"] or time(9, 0)
+    ss[f"{prefix}_start"] = start
+    ss[f"{prefix}_end"] = _shift(start, ss[f"{prefix}_dur"])
+    ss[f"{prefix}_dur"] = _minutes_between(start, ss[f"{prefix}_end"])
+
+
+def _end_changed(prefix: str) -> None:
+    """Moving the end changes the length; it can't go before the start."""
+    ss = st.session_state
+    start = ss[f"{prefix}_start"]
+    end = ss[f"{prefix}_end"] or _shift(start, ss[f"{prefix}_dur"])
+    if _minutes_between(start, end) <= 0:
+        end = _shift(start, 15)
+    ss[f"{prefix}_end"] = end
+    ss[f"{prefix}_dur"] = _minutes_between(start, end)
+
+
+def time_range(prefix: str) -> None:
+    dur = st.session_state[f"{prefix}_dur"]
+    st.markdown(
+        f'<p class="field-label"><span>Time</span><span class="dur">{fmt_minutes(dur)}</span></p>',
+        unsafe_allow_html=True,
+    )
+    # Re-assigning makes Streamlit send the stored times to the browser on
+    # every run, so the fields always show them (not a fresh widget default).
+    for k in (f"{prefix}_start", f"{prefix}_end"):
+        st.session_state[k] = st.session_state[k]
+    c1, c2, c3 = st.columns([1, 0.12, 1], vertical_alignment="center", gap="small")
+    # value=None: the shown time comes from session state, never from "now".
+    c1.time_input("Start", value=None, key=f"{prefix}_start", on_change=_start_changed, args=(prefix,),
+                  label_visibility="collapsed")
+    c2.markdown('<p class="dash">–</p>', unsafe_allow_html=True)
+    c3.time_input("End", value=None, key=f"{prefix}_end", on_change=_end_changed, args=(prefix,),
+                  label_visibility="collapsed")
+
+
+def group_select(label: str, key: str) -> None:
+    ids = [""] + [g["id"] for g in st.session_state.groups]
+    if st.session_state.get(key) not in ids:
+        st.session_state[key] = ""
+    st.selectbox(label, ids, key=key,
+                 format_func=lambda gid: group_by_id(gid)["name"] if group_by_id(gid) else "No group")
+
+
+# -----------------------------------------------------------------------------
+# Dialogs
+# -----------------------------------------------------------------------------
 KIND_LABELS = {"ai": "Planned by AI", "manual": "Added by hand", "imported": "Imported from .ics"}
 
 
 @st.dialog("Event")
 def event_dialog(eid: str) -> None:
-    ev = next((e for e in st.session_state.events if e["id"] == eid), None)
+    ss = st.session_state
+    ev = next((e for e in ss.events if e["id"] == eid), None)
     if ev is None:
         st.write("This event no longer exists.")
         return
-    if st.session_state.get("editing_eid") != eid:
+
+    if ss.get("editing_eid") != eid:
         minutes = int((ev["end"] - ev["start"]).total_seconds() // 60)
+        g = group_by_id(ev.get("group", ""))
+        group_tag = (
+            f'<span class="detail-tag"><span class="dot" style="background:{g["color"]}"></span>{esc(g["name"])}</span>'
+            if g else ""
+        )
         st.markdown(
             f'<p class="detail-title">{esc(ev["title"])}</p>'
             f'<p class="detail-row">📅 {ev["start"]:%A, %d %B %Y}</p>'
-            f'<p class="detail-row">🕒 {ev["start"]:%H:%M} – {ev["end"]:%H:%M} · {minutes} min</p>'
+            f'<p class="detail-row">🕒 {ev["start"]:%H:%M} – {ev["end"]:%H:%M} · {fmt_minutes(minutes)}</p>'
             + (f'<p class="detail-row">📍 {esc(ev["location"])}</p>' if ev.get("location") else "")
+            + group_tag
             + f'<span class="detail-tag">{esc(KIND_LABELS.get(ev.get("kind"), "Event"))}</span>',
             unsafe_allow_html=True,
         )
         st.write("")
         c1, c2 = st.columns(2)
         if c1.button("Edit", use_container_width=True):
-            st.session_state.editing_eid = eid
+            ss.editing_eid = eid
+            ss.ed_title = ev["title"]
+            ss.ed_date = ev["start"].date()
+            ss.ed_start = ev["start"].time()
+            ss.ed_end = ev["end"].time() if ev["end"].date() == ev["start"].date() else time(23, 59)
+            ss.ed_dur = max(1, _minutes_between(ss.ed_start, ss.ed_end))
+            ss.ed_group = ev.get("group", "")
+            ss.ed_location = ev.get("location", "")
             st.rerun(scope="fragment")
         if c2.button("Delete", type="primary", use_container_width=True):
-            st.session_state.events = [e for e in st.session_state.events if e["id"] != eid]
+            ss.events = [e for e in ss.events if e["id"] != eid]
             st.rerun()
         return
 
-    with st.form(f"edit_{eid}", border=False):
-        title = st.text_input("Title", value=ev["title"])
-        c1, c2 = st.columns(2)
-        new_date = c1.date_input("Date", value=ev["start"].date())
-        new_time = c2.time_input("Start", value=ev["start"].time(), step=timedelta(minutes=15))
-        c3, c4 = st.columns(2)
-        minutes = int((ev["end"] - ev["start"]).total_seconds() // 60)
-        duration = c3.number_input("Minutes", min_value=5, max_value=1440, value=max(5, minutes), step=15)
-        location = c4.text_input("Place", value=ev.get("location", ""))
-        s1, s2 = st.columns(2)
-        save = s1.form_submit_button("Save", type="primary", use_container_width=True)
-        cancel = s2.form_submit_button("Cancel", use_container_width=True)
-    if cancel:
-        st.session_state.editing_eid = None
+    st.text_input("Title", key="ed_title")
+    st.date_input("Date", key="ed_date")
+    time_range("ed")
+    c1, c2 = st.columns(2)
+    with c1:
+        group_select("Group", "ed_group")
+    c2.text_input("Location", key="ed_location")
+    s1, s2 = st.columns(2)
+    if s2.button("Cancel", use_container_width=True):
+        ss.editing_eid = None
         st.rerun(scope="fragment")
-    if save:
-        if not title.strip():
+    if s1.button("Save", type="primary", use_container_width=True):
+        if not ss.ed_title.strip():
             st.warning("Enter a title.")
             return
-        start = datetime.combine(new_date, new_time)
-        ev.update(title=title.strip(), start=start, end=start + timedelta(minutes=int(duration)),
-                  location=location.strip())
-        st.session_state.editing_eid = None
-        jump_to(new_date)
+        start = datetime.combine(ss.ed_date, ss.ed_start)
+        ev.update(title=ss.ed_title.strip(), start=start, end=start + timedelta(minutes=ss.ed_dur),
+                  location=ss.ed_location.strip(), group=ss.ed_group)
+        ss.editing_eid = None
+        jump_to(ss.ed_date)
+        st.rerun()
+
+
+def _close_settings() -> None:
+    st.session_state.settings_open = False
+    st.session_state.confirm_clear = False
+
+
+def _group_changed(gid: str, field: str) -> None:
+    g = group_by_id(gid)
+    value = st.session_state.get(f"g_{field}_{gid}")
+    if g is not None and value:
+        g[field] = value.strip() if field == "name" else value
+        st.session_state.redraw = True
+
+
+@st.dialog("Settings", on_dismiss=_close_settings)
+def settings_dialog(tz_options: list[str], tz_labels: dict[str, str]) -> None:
+    ss = st.session_state
+
+    names = list(PALETTES)
+    picked = st.radio("Theme color", names, index=names.index(ss.palette), horizontal=True)
+    st.markdown(
+        '<div class="swatches">'
+        + "".join(f'<span style="background:{PALETTES[picked][k]}"></span>' for k in ("coral", "ink", "stone", "card"))
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+    if picked != ss.palette:
+        ss.palette = picked
+        st.rerun()
+
+    current = current_timezone()
+    options = tz_options if current in tz_options else [current] + tz_options
+    chosen = st.selectbox("Timezone", options, index=options.index(current),
+                          format_func=lambda z: tz_labels.get(z, utc_label(z)))
+    if chosen != current:
+        ss.tz = chosen
+        st.rerun()
+
+    st.markdown("**Groups**")
+    st.caption("Give events a group to color them on the calendar.")
+    for g in list(ss.groups):
+        c1, c2, c3 = st.columns([0.6, 4, 0.9], vertical_alignment="center")
+        c1.color_picker("Color", value=g["color"], key=f"g_color_{g['id']}", label_visibility="collapsed",
+                        on_change=_group_changed, args=(g["id"], "color"))
+        c2.text_input("Name", value=g["name"], key=f"g_name_{g['id']}", label_visibility="collapsed",
+                      on_change=_group_changed, args=(g["id"], "name"))
+        if c3.button(":material/delete:", key=f"g_del_{g['id']}", help=f"Delete {g['name']}"):
+            ss.groups = [x for x in ss.groups if x["id"] != g["id"]]
+            for e in ss.events:
+                if e.get("group") == g["id"]:
+                    e["group"] = ""
+            st.rerun()
+    if st.button("+ Add group", use_container_width=True):
+        used = {g["color"] for g in ss.groups}
+        color = next((c for c in NEW_GROUP_COLORS if c not in used), NEW_GROUP_COLORS[0])
+        ss.groups.append({"id": uuid.uuid4().hex[:8], "name": f"Group {len(ss.groups) + 1}", "color": color})
+        st.rerun()
+    if ss.pop("redraw", False):
+        st.rerun()
+
+    st.markdown("**Data**")
+    st.caption("Events are saved in this browser. Use ⬇ .ics and ⬆ .ics to move them to another device.")
+    if ss.events:
+        if not ss.get("confirm_clear"):
+            n = len(ss.events)
+            if st.button(f"Delete all {n} event{'s' if n != 1 else ''}", use_container_width=True):
+                ss.confirm_clear = True
+                st.rerun(scope="fragment")
+        else:
+            st.warning(f"Delete all {len(ss.events)} events? This can't be undone.")
+            k1, k2 = st.columns(2)
+            if k1.button("Yes, delete all", type="primary", use_container_width=True):
+                ss.events = []
+                ss.confirm_clear = False
+                st.rerun()
+            if k2.button("Cancel", use_container_width=True):
+                ss.confirm_clear = False
+                st.rerun(scope="fragment")
+
+    st.write("")
+    if st.button("Done", type="primary", use_container_width=True):
+        _close_settings()
         st.rerun()
 
 
@@ -659,12 +908,22 @@ def event_dialog(eid: str) -> None:
 # -----------------------------------------------------------------------------
 st.session_state["_info_n"] = 0
 st.session_state.setdefault("palette", DEFAULT_PALETTE)
+timezone_name = current_timezone()
+try:
+    now = datetime.now(ZoneInfo(timezone_name)).replace(tzinfo=None, second=0, microsecond=0)
+except Exception:
+    now = datetime.now().replace(second=0, microsecond=0)
+session_defaults(now.date())
+inject_theme(PALETTES[st.session_state.palette])
 
-tz_options, tz_labels, tz_default = timezone_options()
+if st.session_state.pop("clear_todo", False):
+    st.session_state.todo_input = ""
+events = ui_events_df()
 
-head_l, head_info, _, head_gear = st.columns([1.45, 0.2, 5.6, 0.55], vertical_alignment="center")
-head_l.markdown('<p class="app-title">AI Calendar Organizer</p>', unsafe_allow_html=True)
-with head_info:
+# ----------------------------- Header ---------------------------------------
+head_l, head_gear = st.columns([12, 0.4], vertical_alignment="center")
+with head_l, st.container(horizontal=True, vertical_alignment="center", gap="small"):
+    st.markdown('<div class="app-title">AI Calendar Organizer</div>', unsafe_allow_html=True)
     info(
         "Speak or type your plans and the AI places them on the calendar, "
         "around your existing events, with travel and buffer time protected. "
@@ -674,42 +933,16 @@ with head_info:
         "The .ics file also opens in Google Calendar and Apple Calendar.\n\n"
         f"**Author:** {AUTHOR}  \n**Advisor:** {ADVISOR}"
     )
-with head_gear:
-    with st.popover("⚙", use_container_width=True, help="Settings"):
-        names = list(PALETTES)
-        picked = st.radio("Theme color", names, index=names.index(st.session_state.palette))
-        st.markdown(
-            '<div class="swatches">'
-            + "".join(f'<span style="background:{PALETTES[picked][k]}"></span>'
-                      for k in ("coral", "ink", "stone", "card"))
-            + "</div>",
-            unsafe_allow_html=True,
-        )
-        if picked != st.session_state.palette:
-            st.session_state.palette = picked
-        timezone_name = st.selectbox(
-            "Timezone",
-            tz_options,
-            index=tz_default,
-            format_func=lambda z: tz_labels[z],
-            key="tz_choice",
-        )
+if head_gear.button(":material/settings:", key="gear", help="Settings"):
+    st.session_state.settings_open = True
+if st.session_state.settings_open:
+    settings_dialog(*timezone_options())
 
-inject_theme(PALETTES[st.session_state.palette])
+# ----------------------------- Body -----------------------------------------
+with st.container(key="body"):
+    cal_col, side_col = st.columns([2.7, 1.1], gap="large")
 
-try:
-    now = datetime.now(ZoneInfo(timezone_name)).replace(tzinfo=None, second=0, microsecond=0)
-except Exception:
-    now = datetime.now().replace(second=0, microsecond=0)
-
-session_defaults(now.date())
-if st.session_state.pop("clear_todo", False):
-    st.session_state.todo_input = ""
-events = ui_events_df()
-
-cal_col, side_col = st.columns([2.7, 1.1], gap="large")
-
-# ----------------------------- Calendar ------------------------------------
+# Calendar
 with cal_col:
     n_prev, n_today, n_next, n_label, n_view, n_out, n_in = st.columns(
         [0.6, 0.8, 0.6, 2.0, 1.9, 0.8, 0.8], vertical_alignment="center"
@@ -796,11 +1029,10 @@ with cal_col:
             st.session_state.pending_view = want_view
         st.rerun()
 
-# ----------------------------- Input panel ---------------------------------
-with side_col:
-    t1, t2, _ = st.columns([2.3, 0.4, 2.6], vertical_alignment="center")
-    t1.markdown('<p class="side-label">Tell AI your plans</p>', unsafe_allow_html=True)
-    with t2:
+# Input panel
+with side_col, st.container(key="side"):
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.markdown('<p class="side-label">Tell AI your plans</p>', unsafe_allow_html=True)
         info(
             "Record your voice or type, one plan per line or sentence. The AI reads "
             "the day, time, length, place and priority, then finds a free slot.\n\n"
@@ -823,13 +1055,8 @@ with side_col:
             except Exception:
                 st.warning("Couldn't transcribe that recording. Please type instead.")
 
-    st.text_area(
-        "Type",
-        key="todo_input",
-        height=140,
-        placeholder=PLAN_PLACEHOLDER,
-        label_visibility="collapsed",
-    )
+    st.text_area("Type", key="todo_input", height=110, placeholder=PLAN_PLACEHOLDER,
+                 label_visibility="collapsed")
     if st.button("Add to calendar", type="primary", use_container_width=True,
                  disabled=not st.session_state.todo_input.strip()):
         added = build_ai_schedule(st.session_state.todo_input, now)
@@ -843,50 +1070,35 @@ with side_col:
         names = ", ".join(str(u.get("title", "task")) for u in unscheduled)
         st.warning(f"Couldn't fit: {names}")
 
-    st.markdown('<p class="side-label" style="margin-top:1rem">New entry</p>', unsafe_allow_html=True)
-    with st.form("manual_event_form", clear_on_submit=True, border=True):
-        title = st.text_input("Title", placeholder="Meeting, class, gym…")
-        c1, c2 = st.columns(2)
-        event_date = c1.date_input("Date", value=st.session_state.selected_date)
-        event_time = c2.time_input("Start", value=time(9, 0))
-        c3, c4 = st.columns(2)
-        duration = c3.number_input("Minutes", min_value=15, max_value=720, value=60, step=15)
-        location = c4.text_input("Place", value="home")
-        add_event = st.form_submit_button("+ Add", type="primary", use_container_width=True)
-    if add_event:
-        if not title.strip():
-            st.warning("Enter a title.")
-        else:
-            start = datetime.combine(event_date, event_time)
-            add_events([new_event(title.strip(), start, start + timedelta(minutes=int(duration)),
-                                  location.strip() or "home", "manual")])
-            st.session_state.unscheduled = []
-            jump_to(event_date)
-            st.rerun()
-
-    if st.session_state.events:
-        with st.popover("Remove an entry", use_container_width=True):
-            ordered = sorted(st.session_state.events, key=lambda e: e["start"])
-            choice = st.selectbox(
-                "Event", ordered, format_func=lambda e: f"{e['start']:%b %d %H:%M} · {e['title']}",
-                label_visibility="collapsed",
-            )
-            r1, r2 = st.columns(2)
-            if r1.button("Delete", type="primary", use_container_width=True):
-                st.session_state.events = [e for e in st.session_state.events if e["id"] != choice["id"]]
-                st.rerun()
-            if r2.button("Delete all", use_container_width=True):
-                st.session_state.confirm_clear = True
-            if st.session_state.get("confirm_clear"):
-                st.caption(f"Delete all {len(st.session_state.events)} events? This can't be undone.")
-                k1, k2 = st.columns(2)
-                if k1.button("Yes, delete all", use_container_width=True):
-                    st.session_state.events = []
-                    st.session_state.confirm_clear = False
-                    st.rerun()
-                if k2.button("Cancel", use_container_width=True):
-                    st.session_state.confirm_clear = False
+    # New event — pinned to the bottom so it lines up with the calendar.
+    if "pending_ne_date" in st.session_state:
+        st.session_state.ne_date = st.session_state.pop("pending_ne_date")
+    if st.session_state.pop("ne_reset", False):
+        st.session_state.ne_title = ""
+    for k in ("ne_title", "ne_date", "ne_group", "ne_location"):
+        st.session_state[k] = st.session_state[k]  # see time_range()
+    with st.container(key="ne_wrap"):
+        st.markdown('<p class="side-label">New event</p>', unsafe_allow_html=True)
+        with st.container(border=True, key="ne_card"):
+            st.text_input("Title", key="ne_title", placeholder="Event title", label_visibility="collapsed")
+            st.date_input("Date", key="ne_date")
+            time_range("ne")
+            g1, g2 = st.columns(2)
+            with g1:
+                group_select("Group", "ne_group")
+            g2.text_input("Location", key="ne_location", placeholder="Optional")
+            if st.button("+ Add", type="primary", use_container_width=True, key="ne_add"):
+                ss = st.session_state
+                if not ss.ne_title.strip():
+                    st.warning("Enter a title.")
+                else:
+                    start = datetime.combine(ss.ne_date, ss.ne_start)
+                    add_events([new_event(ss.ne_title.strip(), start, start + timedelta(minutes=ss.ne_dur),
+                                          ss.ne_location.strip(), "manual", group=ss.ne_group)])
+                    ss.unscheduled = []
+                    ss.ne_reset = True
+                    jump_to(ss.ne_date)
                     st.rerun()
 
-# Load saved events on first run; afterwards save every change to the browser.
+# Load saved data on first run; afterwards save every change to the browser.
 sync_with_browser()
