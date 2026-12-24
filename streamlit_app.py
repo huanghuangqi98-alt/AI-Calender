@@ -41,15 +41,21 @@ ADVISOR = "Dr. Qingyang Xiao"
 DEFAULT_BUFFER_MIN = 10
 REMINDER_MINUTES = [15, 60, 1440]
 
-THEME = {
-    "ink": "#524646",
-    "stone": "#A8A492",
-    "cream": "#FCF2E5",
-    "card": "#FAEAD6",
-    "coral": "#EC5B38",
-    "muted": "#C5BDB0",
-    "muted_fg": "#6E665C",
+PALETTES = {
+    "Terra": {"ink": "#524646", "stone": "#A8A492", "cream": "#FCF2E5", "card": "#FAEAD6",
+              "coral": "#EC5B38", "muted": "#C5BDB0", "muted_fg": "#6E665C"},
+    "Sage": {"ink": "#405247", "stone": "#C7D3C0", "cream": "#F7F4ED", "card": "#EDF0E6",
+             "coral": "#A47C3B", "muted": "#D8DED2", "muted_fg": "#647066"},
+    "Moss": {"ink": "#40513F", "stone": "#DCCFC0", "cream": "#FDF6ED", "card": "#F0E5D7",
+             "coral": "#778873", "muted": "#E4D8C9", "muted_fg": "#756D63"},
+    "Ember": {"ink": "#512D33", "stone": "#FFE5BF", "cream": "#FFFDFC", "card": "#FFF2DB",
+              "coral": "#F62440", "muted": "#FFE8E0", "muted_fg": "#785B5E"},
+    "Ocean": {"ink": "#22313F", "stone": "#A9B8C2", "cream": "#F3F7F9", "card": "#E6EEF2",
+              "coral": "#2C7BB6", "muted": "#C9D4DB", "muted_fg": "#5A6B78"},
+    "Lavender": {"ink": "#3F3550", "stone": "#BFB3D1", "cream": "#F8F5FB", "card": "#EDE7F4",
+                 "coral": "#8A5CC9", "muted": "#D9D0E6", "muted_fg": "#6C6280"},
 }
+DEFAULT_PALETTE = "Terra"
 
 PLAN_PLACEHOLDER = (
     "Tomorrow 10am meeting at office for 1 hour.\n"
@@ -140,6 +146,7 @@ def session_defaults(today: date) -> None:
         "selected_date": today,
         "events": [],
         "restored": False,
+        "palette": DEFAULT_PALETTE,
         "unscheduled": [],
         "last_audio_hash": None,
         "last_import_hash": None,
@@ -162,19 +169,28 @@ def new_event(title: str, start: datetime, end: datetime, location: str,
     }
 
 
-def serialize_events(events: list[dict]) -> str:
+def serialize_state(events: list[dict], theme: str) -> str:
     return json.dumps(
-        [{**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()} for e in events],
+        {
+            "theme": theme,
+            "events": [{**e, "start": e["start"].isoformat(), "end": e["end"].isoformat()} for e in events],
+        },
         ensure_ascii=False, sort_keys=True,
     )
 
 
-def deserialize_events(payload: str) -> list[dict]:
-    out = []
+def deserialize_state(payload: str) -> tuple[list[dict], str | None]:
     try:
-        rows = json.loads(payload or "[]")
+        data = json.loads(payload or "[]")
     except json.JSONDecodeError:
-        return out
+        return [], None
+    if isinstance(data, list):  # saves from before themes were stored
+        data = {"events": data}
+    if not isinstance(data, dict):
+        return [], None
+    theme = data.get("theme") if data.get("theme") in PALETTES else None
+    rows = data.get("events")
+    out = []
     for r in rows if isinstance(rows, list) else []:
         try:
             out.append({
@@ -188,7 +204,7 @@ def deserialize_events(payload: str) -> list[dict]:
             })
         except (KeyError, TypeError, ValueError):
             continue
-    return out
+    return out, theme
 
 
 def sync_with_browser() -> None:
@@ -198,11 +214,14 @@ def sync_with_browser() -> None:
                                on_loaded_change=lambda: None)
         loaded = getattr(result, "loaded", None)
         if loaded is not None:
-            st.session_state.events = deserialize_events(loaded) + st.session_state.events
+            saved_events, saved_theme = deserialize_state(loaded)
+            st.session_state.events = saved_events + st.session_state.events
+            if saved_theme:
+                st.session_state.palette = saved_theme
             st.session_state.restored = True
             st.rerun()
     else:
-        browser_store(data={"save": serialize_events(st.session_state.events)},
+        browser_store(data={"save": serialize_state(st.session_state.events, st.session_state.palette)},
                       key="browser_store_save")
 
 
@@ -258,7 +277,7 @@ def inject_theme(p: dict[str, str]) -> None:
           background: var(--cream) !important; color: var(--ink) !important;
         }}
         [data-testid="stHeader"] {{ background: rgba(0,0,0,0) !important; }}
-        .block-container {{ max-width: 1400px; padding-top: 2.2rem; padding-bottom: 2rem; }}
+        .block-container {{ max-width: 1400px; padding-top: 3.6rem; padding-bottom: 2rem; }}
         h1, h2, h3, h4, p, label, .stMarkdown {{ color: var(--ink); }}
         .app-title {{ font-size: 1.5rem; font-weight: 850; letter-spacing: -.03em; margin: 0; }}
         .period-label {{ text-align:center; text-transform:uppercase; font-weight:800; font-size:1.15rem; margin:0; }}
@@ -333,6 +352,28 @@ def inject_theme(p: dict[str, str]) -> None:
         .mini-day.today {{ background:var(--ink); color:var(--cream); }}
         .mini-day.out {{ opacity:.25; }}
 
+        button[data-variant="segmented_control"][aria-checked="true"] {{
+          background: color-mix(in srgb, var(--coral) 14%, white 86%) !important;
+          border-color: var(--coral) !important; color: var(--ink) !important;
+        }}
+        button[data-variant="segmented_control"]:hover {{ border-color: var(--coral) !important; color: var(--ink) !important; }}
+        [data-testid="stRadioOption"][data-selected] > div > div:first-child {{
+          background: var(--coral) !important; border-color: var(--coral) !important;
+        }}
+        [data-eid], .more-chip[data-day], .mini-day.pick {{ cursor: pointer; }}
+        .day-cell[data-day], .week-day[data-day] {{ cursor: pointer; }}
+        .event-chip[data-eid]:hover {{ filter: brightness(1.08); box-shadow: 0 0 0 1.5px var(--ink); }}
+        .week-event[data-eid]:hover {{ box-shadow: 0 0 0 1.5px var(--coral); }}
+        .mini-day.pick:hover {{ outline: 1.5px solid var(--coral); }}
+        [data-eid]:focus-visible, [data-day]:focus-visible {{ outline: 2px solid var(--coral); outline-offset: 1px; }}
+        .week-date.today {{ color: var(--coral); }}
+        .swatches {{ display:flex; gap:4px; margin:.1rem 0 .6rem; }}
+        .swatches span {{ width:22px; height:22px; border-radius:4px; border:1px solid rgba(0,0,0,.15); }}
+        .detail-title {{ font-size:1.35rem; font-weight:850; margin:0 0 .3rem; }}
+        .detail-row {{ margin:.15rem 0; }}
+        .detail-tag {{ display:inline-block; font-size:.75rem; padding:.1rem .45rem; border-radius:4px;
+          background:var(--card); border:1px solid var(--stone); margin-top:.4rem; }}
+
         @media (max-width: 900px) {{
           .day-cell {{ min-height:80px; padding:.3rem; }}
           .event-chip {{ font-size:.56rem; }}
@@ -360,7 +401,15 @@ def chip_class(material: str) -> str:
     }.get(str(material), "chip-stone")
 
 
-def render_month(cursor: date, selected: date, events: pd.DataFrame, today: date) -> None:
+# Each renderer returns HTML. Clickable parts carry data attributes that the
+# calendar component turns into events for Python:
+#   data-eid  -> open that event's details
+#   data-day  -> select that day (data-view optionally switches the view)
+def _event_attrs(row) -> str:
+    return f'data-eid="{esc(row["id"])}" role="button" tabindex="0"'
+
+
+def render_month(cursor: date, selected: date, events: pd.DataFrame, today: date) -> str:
     cal = calendar.Calendar(firstweekday=0)
     days = [d for week in cal.monthdatescalendar(cursor.year, cursor.month) for d in week]
     parts = ['<div class="month-grid">']
@@ -373,46 +422,56 @@ def render_month(cursor: date, selected: date, events: pd.DataFrame, today: date
         if d == selected:
             classes.append("selected")
         ncls = "day-number today" if d == today else "day-number"
-        parts.append(f'<div class="{" ".join(classes)}"><span class="{ncls}">{d.day}</span>')
+        parts.append(f'<div class="{" ".join(classes)}" data-day="{d.isoformat()}"><span class="{ncls}">{d.day}</span>')
         de = events_on_day(events, d)
         for _, row in de.head(3).iterrows():
             t = pd.Timestamp(row["start"]).strftime("%H:%M")
             cls = chip_class(row.get("material", "stone"))
-            parts.append(f'<span class="event-chip {cls}" title="{esc(row["title"])}">{t} · {esc(row["title"])}</span>')
+            parts.append(
+                f'<span class="event-chip {cls}" {_event_attrs(row)} title="{esc(row["title"])}">'
+                f'{t} · {esc(row["title"])}</span>'
+            )
         if len(de) > 3:
-            parts.append(f'<span class="more-chip">+{len(de)-3} more</span>')
+            parts.append(
+                f'<span class="more-chip" data-day="{d.isoformat()}" data-view="Week" role="button" '
+                f'tabindex="0">+{len(de)-3} more</span>'
+            )
         parts.append("</div>")
     parts.append("</div>")
-    st.markdown("".join(parts), unsafe_allow_html=True)
+    return "".join(parts)
 
 
-def render_week(selected: date, events: pd.DataFrame, today: date) -> None:
+def render_week(selected: date, events: pd.DataFrame, today: date) -> str:
     start = monday_of(selected)
     parts = ['<div class="week-grid">']
     for i in range(7):
         d = start + timedelta(days=i)
         cls = "week-day selected" if d == selected else "week-day"
-        parts.append(f'<div class="{cls}"><div class="week-head"><div class="week-name">{d.strftime("%a")}</div><div class="week-date">{d.day} {d.strftime("%b")}</div></div>')
+        dcls = "week-date today" if d == today else "week-date"
+        parts.append(
+            f'<div class="{cls}" data-day="{d.isoformat()}"><div class="week-head">'
+            f'<div class="week-name">{d.strftime("%a")}</div>'
+            f'<div class="{dcls}">{d.day} {d.strftime("%b")}</div></div>'
+        )
         de = events_on_day(events, d)
         if de.empty:
             parts.append('<div class="more-chip">Open day</div>')
-        else:
-            for _, row in de.iterrows():
-                start_t = pd.Timestamp(row["start"]).strftime("%H:%M")
-                end_t = pd.Timestamp(row["end"]).strftime("%H:%M")
-                parts.append(
-                    '<div class="week-event">'
-                    f'<div class="week-time">{start_t}–{end_t}</div>'
-                    f'<div class="week-title">{esc(row["title"])}</div>'
-                    f'<div class="week-loc">{esc(row.get("location", ""))}</div>'
-                    "</div>"
-                )
+        for _, row in de.iterrows():
+            start_t = pd.Timestamp(row["start"]).strftime("%H:%M")
+            end_t = pd.Timestamp(row["end"]).strftime("%H:%M")
+            parts.append(
+                f'<div class="week-event" {_event_attrs(row)}>'
+                f'<div class="week-time">{start_t}–{end_t}</div>'
+                f'<div class="week-title">{esc(row["title"])}</div>'
+                f'<div class="week-loc">{esc(row.get("location", ""))}</div>'
+                "</div>"
+            )
         parts.append("</div>")
     parts.append("</div>")
-    st.markdown("".join(parts), unsafe_allow_html=True)
+    return "".join(parts)
 
 
-def render_year(year: int, events: pd.DataFrame, today: date) -> None:
+def render_year(year: int, events: pd.DataFrame, today: date) -> str:
     c = calendar.Calendar(firstweekday=0)
     has_dates = set(events["start"].dt.date) if not events.empty else set()
     parts = ['<div class="year-grid">']
@@ -420,20 +479,46 @@ def render_year(year: int, events: pd.DataFrame, today: date) -> None:
         parts.append(f'<div class="mini-month"><div class="mini-title">{calendar.month_name[month]}</div><div class="mini-grid">')
         for w in ["M", "T", "W", "T", "F", "S", "S"]:
             parts.append(f'<div class="mini-day" style="font-weight:800;opacity:.55">{w}</div>')
-        days = [d for week in c.monthdatescalendar(year, month) for d in week]
-        for d in days:
-            classes = ["mini-day"]
+        for d in (d for week in c.monthdatescalendar(year, month) for d in week):
             if d.month != month:
-                classes.append("out")
-            if d in has_dates and d.month == month:
+                parts.append(f'<div class="mini-day out">{d.day}</div>')
+                continue
+            classes = ["mini-day", "pick"]
+            if d in has_dates:
                 classes.append("has")
             if d == today:
                 classes.append("today")
-            parts.append(f'<div class="{" ".join(classes)}">{d.day}</div>')
+            parts.append(
+                f'<div class="{" ".join(classes)}" data-day="{d.isoformat()}" data-view="Month" '
+                f'role="button" tabindex="0">{d.day}</div>'
+            )
         parts.append("</div></div>")
     parts.append("</div>")
-    st.markdown("".join(parts), unsafe_allow_html=True)
+    return "".join(parts)
 
+
+_CALENDAR_JS = """
+export default function ({ data, parentElement, setTriggerValue }) {
+  // The HTML is built in Python with every user-supplied value escaped.
+  parentElement.innerHTML = data.html;
+  const act = (target) => {
+    const ev = target.closest("[data-eid]");
+    if (ev) { setTriggerValue("event", ev.dataset.eid); return true; }
+    const day = target.closest("[data-day]");
+    if (day) {
+      setTriggerValue("day", day.dataset.day + "|" + (day.dataset.view || ""));
+      return true;
+    }
+    return false;
+  };
+  parentElement.onclick = (e) => { act(e.target); };
+  parentElement.onkeydown = (e) => {
+    if ((e.key === "Enter" || e.key === " ") && act(e.target)) e.preventDefault();
+  };
+}
+"""
+
+calendar_view = st.components.v2.component("calendar_view", js=_CALENDAR_JS, isolate_styles=False)
 
 
 def fixed_calendar_events() -> list[CalendarEvent]:
@@ -513,33 +598,104 @@ def import_ics(uploaded, timezone_name: str) -> None:
     st.toast("No new events found in that file.")
 
 
+KIND_LABELS = {"ai": "Planned by AI", "manual": "Added by hand", "imported": "Imported from .ics"}
+
+
+@st.dialog("Event")
+def event_dialog(eid: str) -> None:
+    ev = next((e for e in st.session_state.events if e["id"] == eid), None)
+    if ev is None:
+        st.write("This event no longer exists.")
+        return
+    if st.session_state.get("editing_eid") != eid:
+        minutes = int((ev["end"] - ev["start"]).total_seconds() // 60)
+        st.markdown(
+            f'<p class="detail-title">{esc(ev["title"])}</p>'
+            f'<p class="detail-row">📅 {ev["start"]:%A, %d %B %Y}</p>'
+            f'<p class="detail-row">🕒 {ev["start"]:%H:%M} – {ev["end"]:%H:%M} · {minutes} min</p>'
+            + (f'<p class="detail-row">📍 {esc(ev["location"])}</p>' if ev.get("location") else "")
+            + f'<span class="detail-tag">{esc(KIND_LABELS.get(ev.get("kind"), "Event"))}</span>',
+            unsafe_allow_html=True,
+        )
+        st.write("")
+        c1, c2 = st.columns(2)
+        if c1.button("Edit", use_container_width=True):
+            st.session_state.editing_eid = eid
+            st.rerun(scope="fragment")
+        if c2.button("Delete", type="primary", use_container_width=True):
+            st.session_state.events = [e for e in st.session_state.events if e["id"] != eid]
+            st.rerun()
+        return
+
+    with st.form(f"edit_{eid}", border=False):
+        title = st.text_input("Title", value=ev["title"])
+        c1, c2 = st.columns(2)
+        new_date = c1.date_input("Date", value=ev["start"].date())
+        new_time = c2.time_input("Start", value=ev["start"].time(), step=timedelta(minutes=15))
+        c3, c4 = st.columns(2)
+        minutes = int((ev["end"] - ev["start"]).total_seconds() // 60)
+        duration = c3.number_input("Minutes", min_value=5, max_value=1440, value=max(5, minutes), step=15)
+        location = c4.text_input("Place", value=ev.get("location", ""))
+        s1, s2 = st.columns(2)
+        save = s1.form_submit_button("Save", type="primary", use_container_width=True)
+        cancel = s2.form_submit_button("Cancel", use_container_width=True)
+    if cancel:
+        st.session_state.editing_eid = None
+        st.rerun(scope="fragment")
+    if save:
+        if not title.strip():
+            st.warning("Enter a title.")
+            return
+        start = datetime.combine(new_date, new_time)
+        ev.update(title=title.strip(), start=start, end=start + timedelta(minutes=int(duration)),
+                  location=location.strip())
+        st.session_state.editing_eid = None
+        jump_to(new_date)
+        st.rerun()
+
+
 # -----------------------------------------------------------------------------
 # Page
 # -----------------------------------------------------------------------------
-inject_theme(THEME)
 st.session_state["_info_n"] = 0
+st.session_state.setdefault("palette", DEFAULT_PALETTE)
 
 tz_options, tz_labels, tz_default = timezone_options()
 
-head_l, head_info, _, head_tz = st.columns([1.45, 0.2, 5.45, 1.4], vertical_alignment="center")
+head_l, head_info, _, head_gear = st.columns([1.45, 0.2, 5.6, 0.55], vertical_alignment="center")
 head_l.markdown('<p class="app-title">AI Calendar Organizer</p>', unsafe_allow_html=True)
 with head_info:
     info(
         "Speak or type your plans and the AI places them on the calendar, "
-        "around your existing events, with travel and buffer time protected.\n\n"
+        "around your existing events, with travel and buffer time protected. "
+        "Click an event to see, edit or delete it.\n\n"
         "Your events are saved in this browser only. To move them to another "
         "device or browser, export with **⬇ .ics** and import with **⬆ .ics**. "
         "The .ics file also opens in Google Calendar and Apple Calendar.\n\n"
         f"**Author:** {AUTHOR}  \n**Advisor:** {ADVISOR}"
     )
-timezone_name = head_tz.selectbox(
-    "Timezone",
-    tz_options,
-    index=tz_default,
-    format_func=lambda z: tz_labels[z],
-    label_visibility="collapsed",
-    key="tz_choice",
-)
+with head_gear:
+    with st.popover("⚙", use_container_width=True, help="Settings"):
+        names = list(PALETTES)
+        picked = st.radio("Theme color", names, index=names.index(st.session_state.palette))
+        st.markdown(
+            '<div class="swatches">'
+            + "".join(f'<span style="background:{PALETTES[picked][k]}"></span>'
+                      for k in ("coral", "ink", "stone", "card"))
+            + "</div>",
+            unsafe_allow_html=True,
+        )
+        if picked != st.session_state.palette:
+            st.session_state.palette = picked
+        timezone_name = st.selectbox(
+            "Timezone",
+            tz_options,
+            index=tz_default,
+            format_func=lambda z: tz_labels[z],
+            key="tz_choice",
+        )
+
+inject_theme(PALETTES[st.session_state.palette])
 
 try:
     now = datetime.now(ZoneInfo(timezone_name)).replace(tzinfo=None, second=0, microsecond=0)
@@ -558,6 +714,8 @@ with cal_col:
     n_prev, n_today, n_next, n_label, n_view, n_out, n_in = st.columns(
         [0.6, 0.8, 0.6, 2.0, 1.9, 0.8, 0.8], vertical_alignment="center"
     )
+    if "pending_view" in st.session_state:
+        st.session_state.view_choice = st.session_state.pop("pending_view")
     view = n_view.segmented_control(
         "View", ["Month", "Week", "Year"], default="Month",
         label_visibility="collapsed", key="view_choice",
@@ -616,11 +774,27 @@ with cal_col:
                 import_ics(uploaded, timezone_name)
 
     if view == "Month":
-        render_month(st.session_state.calendar_cursor, st.session_state.selected_date, events, now.date())
+        cal_html = render_month(st.session_state.calendar_cursor, st.session_state.selected_date, events, now.date())
     elif view == "Week":
-        render_week(st.session_state.selected_date, events, now.date())
+        cal_html = render_week(st.session_state.selected_date, events, now.date())
     else:
-        render_year(st.session_state.calendar_cursor.year, events, now.date())
+        cal_html = render_year(st.session_state.calendar_cursor.year, events, now.date())
+    clicked = calendar_view(
+        data={"html": cal_html}, key="calendar_view",
+        on_event_change=lambda: None, on_day_change=lambda: None,
+    )
+    if getattr(clicked, "event", None):
+        st.session_state.editing_eid = None
+        event_dialog(clicked.event)
+    elif getattr(clicked, "day", None):
+        day_str, _, want_view = clicked.day.partition("|")
+        try:
+            jump_to(date.fromisoformat(day_str))
+        except ValueError:
+            pass
+        if want_view:
+            st.session_state.pending_view = want_view
+        st.rerun()
 
 # ----------------------------- Input panel ---------------------------------
 with side_col:
